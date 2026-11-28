@@ -473,4 +473,6 @@ table.asset-requests tbody tr { cursor: pointer; }
 .dash-panel { background: var(--surface, #fff); border: 1px solid #e4e7ec; border-radius: 8px; padding: 12px 14px; }
 .dash-panel h2 { font-size: 15px; margin: 0 0 8px; }
 .dash-chart { position: relative; height: 280px; }
+.dash-section { margin: 1.5rem 0 0.25rem; }
+.dash-empty { margin: 1rem 0; }
 @media (max-width: 520px) { .dash-grid { grid-template-columns: 1fr; } }
