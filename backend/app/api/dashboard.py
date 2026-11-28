@@ -1,0 +1,62 @@
+"""Дашборд (docs/TZ.md, раздел 34). Фильтры и права — как у отчётов (report_filter): руководитель ЦФО видит свою
+ветку, руководитель ЦФУ — свой ЦФУ (решение владельца 2 а). Расшифровка цифр — /reports/lines."""
+
+import datetime as dt
+from decimal import Decimal
+
+from fastapi import APIRouter
+from pydantic import BaseModel
+
+from app.api.access import cfo_scope, executor_scope
+from app.api.deps import CurrentUser, DbSession
+from app.api.reports import Filter
+from app.services import dashboard
+
+router = APIRouter(prefix="/api", tags=["Дашборд"])
+
+
+class SourceOut(BaseModel):
+    kind: str
+    ref_id: int | None
+    name: str
+    balance: Decimal
+
+
+class PointOut(BaseModel):
+    date: dt.date
+    balance: Decimal
+
+
+class MonthOut(BaseModel):
+    month: str
+    inflow: Decimal
+    outflow: Decimal
+    net: Decimal
+
+
+class MoneyOut(BaseModel):
+    as_of: dt.date
+    total: Decimal
+    sources: list[SourceOut]
+    daily: list[PointOut]
+    months: list[MonthOut]
+    forecast: list[PointOut]
+    first_gap: PointOut | None
+    forecast_note: str
+    money_account_ids: list[int]
+
+
+@router.get("/organizations/{organization_id}/dashboard/money", response_model=MoneyOut)
+def get_money(organization_id: int, f: Filter, user: CurrentUser, db: DbSession):
+    """Деньги: остатки по счетам и кассам, остаток по дням за период, поступления и выплаты за 12 месяцев,
+    прогноз на 30 дней из платёжного календаря (не для руководителей ЦФО и ЦФУ — календарь им недоступен)."""
+    restricted = cfo_scope(db, user, organization_id) is not None or executor_scope(db, user, organization_id) is not None
+    m = dashboard.money(db, f, forecast=not restricted)
+    return MoneyOut(
+        as_of=m.as_of, total=m.total,
+        sources=[SourceOut(kind=s.kind, ref_id=s.ref_id, name=s.name, balance=s.balance) for s in m.sources],
+        daily=[PointOut(date=d, balance=b) for d, b in m.daily],
+        months=[MonthOut(month=x.month, inflow=x.inflow, outflow=x.outflow, net=x.net) for x in m.months],
+        forecast=[PointOut(date=d, balance=b) for d, b in m.forecast],
+        first_gap=PointOut(date=m.first_gap[0], balance=m.first_gap[1]) if m.first_gap else None,
+        forecast_note=m.forecast_note, money_account_ids=m.money_account_ids)
