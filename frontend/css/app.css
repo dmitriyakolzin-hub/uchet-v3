@@ -426,7 +426,7 @@ table.asset-requests tbody tr { cursor: pointer; }
 .scan-message { font-weight: 600; min-height: 1.4em; }
 .scan-message.scan-found { color: var(--ok, #1a7f37); }
 .scan-message.scan-surplus, .scan-message.scan-again { color: var(--warn, #9a6700); }
-.scan-message.scan-error { color: var(--danger, #c62828); }
+.scan-message.scan-error { color: var(--error); }
 .badge.inventory-open { background: #eff8ff; color: #175cd3; }
 .badge.inventory-closed { background: #f2f4f7; color: #344054; }
 .lease-contracts .lease-row { cursor: pointer; }
@@ -475,4 +475,10 @@ table.asset-requests tbody tr { cursor: pointer; }
 .dash-chart { position: relative; height: 280px; }
 .dash-section { margin: 1.5rem 0 0.25rem; }
 .dash-empty { margin: 1rem 0; }
+.dash-kinds { display: flex; flex-wrap: wrap; gap: 0.25rem; margin: 0.5rem 0; }
+.dash-kinds .tab.has-anomalies:not(.active) { color: var(--error); }
+table.anomalies th, table.anomalies td { text-align: left; }
+table.anomalies .num { text-align: right; white-space: nowrap; }
+table.anomalies .anomaly-open { white-space: nowrap; }
+table.anomalies .anomaly-open button + button { margin-left: 0.5rem; }
 @media (max-width: 520px) { .dash-grid { grid-template-columns: 1fr; } }

@@ -173,11 +173,16 @@ class Costs:
     reformation_ids: list[int] = field(default_factory=list)  # счёт 84 — без него расшифровка как в ОПиУ
 
 
+def reformation_ids(db: Session) -> list[int]:
+    """Счёт 84: проводки реформации баланса не входят в расходы (как в ОПиУ)."""
+    return list(db.scalars(select(Account.id).where(Account.code == "84")))
+
+
 def _expense_lines(db: Session, f: ReportFilter, date_from: dt.date, date_to: dt.date):
     """Строки расходов ОПиУ за период: без ввода остатков и реформации (корр. 84) — как в ОПиУ."""
     from app.models import Article
 
-    reformation = list(db.scalars(select(Account.id).where(Account.code == "84")))
+    reformation = reformation_ids(db)
     lines = f.lines(date_from=date_from, date_to=date_to, opening=False, exclude_corr_account_ids=reformation).subquery()
     signed = case((lines.c.side == "debit", lines.c.amount_rub), else_=-lines.c.amount_rub)  # расход — плюсом
     return lines, signed, Article
@@ -256,6 +261,6 @@ def costs(db: Session, f: ReportFilter) -> Costs:
             continue
         budget.append(BudgetLine(article_id, names.get(article_id, row["title"]), -cell["plan"], -cell["fact"]))
     budget.sort(key=lambda b: -max(b.plan, b.fact))
-    reformation = list(db.scalars(select(Account.id).where(Account.code == "84")))
+    reformation = reformation_ids(db)
     return Costs(list(by_month.values()), [(s, SECTION_TITLES[s]) for s in EXPENSE_SECTIONS], total, top, by_cfo,
                  budget[:TOP], root, reformation)

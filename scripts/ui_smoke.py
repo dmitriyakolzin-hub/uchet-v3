@@ -1701,6 +1701,16 @@ with sync_playwright() as p:
     expect(page.locator("canvas[aria-label='Расходы по месяцам и разделам']")).to_be_visible()  # черновик из Excel (44)
     page.wait_for_timeout(1500)  # анимация графиков
     page.screenshot(path=f"{OUT}/51_dashboard_drafts.png", full_page=True)
+    # аномалии (26.3): виды со счётчиками; порог крупного платежа 1 ₽ — выплаты стенда становятся аномалиями
+    expect(page.locator(".dash-kinds button", has_text="Все")).to_be_visible()
+    page.click("button:has-text('Пороги аномалий')")
+    d = page.locator("dialog[open]")
+    d.locator("[name=large_payment]").fill("1")
+    with page.expect_response(lambda r: "/dashboard/anomalies" in r.url):
+        d.locator("button[type=submit]").click()
+    page.locator(".dash-kinds button", has_text="Крупный платёж").click()
+    expect(page.locator("table.anomalies tr[data-kind=large]").first).to_be_visible()
+    page.screenshot(path=f"{OUT}/52_dashboard_anomalies.png", full_page=True)
 
     # вход сотрудником (22.2): журнал, календарь, имущество; в журнале только свои операции (их нет)
     page.click("#logout")
