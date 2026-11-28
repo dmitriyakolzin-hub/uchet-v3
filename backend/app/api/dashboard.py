@@ -4,13 +4,15 @@
 import datetime as dt
 from decimal import Decimal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel
 
-from app.api.access import cfo_scope, executor_scope
+from app.api.access import cfo_scope, executor_scope, get_organization_for, org_permissions
 from app.api.deps import CurrentUser, DbSession
 from app.api.reports import Filter
-from app.services import dashboard
+from app.core.permissions import Perm
+from app.models import Organization
+from app.services import anomalies, dashboard
 
 router = APIRouter(prefix="/api", tags=["Дашборд"])
 
@@ -99,3 +101,63 @@ def get_costs(organization_id: int, f: Filter, db: DbSession):
         by_cfo=[ShareOut(key=s.key, title=s.title, amount=s.amount, ref_id=s.ref_id) for s in c.by_cfo],
         budget=[BudgetOut(article_id=b.article_id, title=b.title, plan=b.plan, fact=b.fact, pct=b.pct) for b in c.budget],
         cfo_root=c.cfo_root, reformation_ids=c.reformation_ids)
+
+
+# --- Аномалии (шаг 26.3) ---
+
+class AnomalyOut(BaseModel):
+    kind: str
+    title: str
+    detail: str
+    amount: Decimal
+    date: dt.date | None
+    operation_ids: list[int]
+    operation_numbers: list[int]
+    drill: dict | None
+
+
+class ThresholdOut(BaseModel):
+    key: str
+    title: str
+    value: int
+    default: int
+
+
+class AnomaliesOut(BaseModel):
+    kinds: list[dict]  # [{key, title, count}]
+    items: list[AnomalyOut]
+    settings: list[ThresholdOut]
+    can_edit: bool
+    reformation_ids: list[int]
+
+
+def _thresholds(values: dict[str, int]) -> list[ThresholdOut]:
+    return [ThresholdOut(key=k, title=anomalies.TITLES[k], value=values[k], default=d)
+            for k, d in anomalies.DEFAULTS.items()]
+
+
+@router.get("/organizations/{organization_id}/dashboard/anomalies", response_model=AnomaliesOut)
+def get_anomalies(organization_id: int, f: Filter, user: CurrentUser, db: DbSession):
+    """Аномалии по фильтрам дашборда; пороги — стандартные или заданные финансовым директором."""
+    org = db.get(Organization, organization_id)
+    r = anomalies.build(db, f, org)
+    reformation = dashboard.reformation_ids(db)
+    return AnomaliesOut(
+        kinds=[{"key": k, "title": t, "count": r.counts[k]} for k, t in anomalies.KINDS.items()],
+        items=[AnomalyOut(**a.__dict__) for a in r.items], settings=_thresholds(r.settings),
+        can_edit=Perm.SUPERVISE in org_permissions(db, user, organization_id), reformation_ids=reformation)
+
+
+@router.put("/organizations/{organization_id}/anomaly-settings", response_model=list[ThresholdOut])
+def put_anomaly_settings(organization_id: int, body: dict[str, int], user: CurrentUser, db: DbSession):
+    """Пороги аномалий (право руководить бюджетом — финансовый директор); значение, равное стандартному, не хранится."""
+    org = get_organization_for(db, user, organization_id, Perm.SUPERVISE)
+    try:
+        values = anomalies.validate(body)
+    except ValueError as err:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(err)) from err
+    stored = {**(org.anomaly_settings or {}), **values}
+    stored = {k: v for k, v in stored.items() if k in anomalies.DEFAULTS and v != anomalies.DEFAULTS[k]}
+    org.anomaly_settings = stored or None
+    db.commit()
+    return _thresholds(anomalies.settings(org))

@@ -1080,3 +1080,10 @@
   статей, по ЦФО — свёртка по пути до подчинённых ЦФО фильтра, исполнение бюджета из `reports.plan_fact`), API
   `GET /organizations/{id}/dashboard/costs`; `/reports/lines?pl_section=` для расшифровки. Интерфейс: блок «Расходы»
   в `js/pages/dashboard.js` (пустой график — надпись `.dash-empty`). Тестов 446, ui_smoke дополнен.
+- 2026-11-28 — 26.2 влита (PR 114). Шаг 26.3 (ветка `etap-26-3-anomalies`), `docs/TZ.md`, раздел 34 «Детали 26.3».
+  Миграция 0073: `organizations.anomaly_settings` (JSONB, только отличные от стандартных). `app/services/anomalies.py`:
+  `DEFAULTS`/`settings`/`validate`, `build` — рост расхода (`_growth`, 3 месяца + минимум в рублях), крупные платежи и дубли
+  (`_payments`: кредит денег без переводов, контрагент — `Posting.dt_counterparty_id`), перерасход (`reports.plan_fact`),
+  старые черновики (`replace(f, with_drafts=True).lines()`, `created_at`). API `GET /organizations/{id}/dashboard/anomalies`,
+  `PUT /organizations/{id}/anomaly-settings` (SUPERVISE); `dashboard.reformation_ids`. Интерфейс: блок «Аномалии»
+  в `js/pages/dashboard.js` (виды-вкладки, таблица, «Пороги аномалий»). Тестов 448, ui_smoke дополнен. Этап 26 готов.

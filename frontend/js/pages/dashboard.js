@@ -1,10 +1,12 @@
 // «Дашборд» (docs/TZ.md, раздел 34): деньги — остатки, остаток по дням с прогнозом платёжного календаря,
 // поступления и выплаты по месяцам; расходы ОПиУ — по месяцам и разделам, крупнейшие статьи, ЦФО, исполнение
-// бюджета. Фильтры и права — как у отчётов; щелчок по столбику или строке — расшифровка проводок.
+// бюджета; аномалии — рост расхода, крупные платежи, дубли, перерасход, старые черновики (пороги задаёт финансовый
+// директор). Фильтры и права — как у отчётов; щелчок по столбику или строке — расшифровка проводок или операция.
 import { api } from "../api.js";
 import { date, isoDate, money } from "../format.js";
 import { openDrill, reportFilters } from "../reports/common.js";
-import { el, instruction, toast } from "../ui.js";
+import { openOperation } from "../opform.js";
+import { el, instruction, openForm, toast } from "../ui.js";
 import { loadReferences } from "./journal.js";
 
 const ORG_KEY = "uchet3_org";
@@ -54,6 +56,11 @@ export async function renderDashboard(view) {
   const topCanvas = el("canvas", { "aria-label": "Крупнейшие статьи расходов" });
   const cfoCanvas = el("canvas", { "aria-label": "Расходы по ЦФО" });
   const budgetBox = el("div");
+  const anomalyKinds = el("div", { class: "dash-kinds" });
+  const anomalyBox = el("div");
+  const thresholdsButton = el("button", { type: "button", class: "secondary", hidden: true, onclick: () => editThresholds() },
+    "Пороги аномалий");
+  let anomalyKind = null; // выбранный вид; null — все
   view.replaceChildren(
     el("div", { class: "page-head" }, el("h1", {}, "Дашборд"), el("label", { class: "inline" }, "Организация ", orgSelect)),
     instruction("Деньги по журналу (проведённые операции; «с черновиками» — и черновики): остатки на расчётных счетах "
@@ -76,6 +83,12 @@ export async function renderDashboard(view) {
       el("section", { class: "dash-panel" }, el("h2", {}, "Крупнейшие статьи за период"), el("div", { class: "dash-chart" }, topCanvas)),
       el("section", { class: "dash-panel" }, el("h2", {}, "Расходы по ЦФО за период"), el("div", { class: "dash-chart" }, cfoCanvas)),
       el("section", { class: "dash-panel" }, el("h2", {}, "Исполнение бюджета расходов"), budgetBox)),
+    el("div", { class: "page-head" }, el("h2", { class: "dash-section" }, "Аномалии"), thresholdsButton),
+    instruction("Что стоит проверить за период фильтра: рост расхода статьи в последнем месяце к среднему за 3 "
+      + "предыдущих, крупные выплаты, возможные дубли (та же сумма тому же контрагенту за несколько дней), перерасход "
+      + "бюджета расходов, черновики, которые давно не проведены (за любой период). Пороги — стандартные, финансовый "
+      + "директор меняет их кнопкой «Пороги аномалий». Щелчок по строке — операция или проводки."),
+    anomalyKinds, el("section", { class: "dash-panel" }, anomalyBox),
   );
   orgSelect.addEventListener("change", async () => {
     org = orgs.find((o) => String(o.id) === orgSelect.value);
@@ -88,6 +101,7 @@ export async function renderDashboard(view) {
   let charts = [];
   let data = null;
   let costs = null;
+  let anomalies = null;
 
   function card(title, value, cls = "", hint = "") {
     return el("div", { class: `dash-card ${cls}`.trim(), title: hint }, el("div", { class: "muted small" }, title),
@@ -170,6 +184,60 @@ export async function renderDashboard(view) {
         el("tr", { class: "row-total" }, el("td", {}, "Итого"), el("td", { class: "num" }, money(data.total)))))
       : el("p", { class: "muted" }, "Денег на счетах и в кассах нет."));
     renderCosts();
+    renderAnomalies();
+  }
+
+  async function showOperation(id) {
+    try {
+      const op = await api.get(`/api/operations/${id}`);
+      openOperation({ ref, org, op, perms: org.permissions, onChanged: () => load() });
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  function renderAnomalies() {
+    thresholdsButton.hidden = !anomalies.can_edit;
+    const total = anomalies.kinds.reduce((a, k) => a + k.count, 0);
+    const chip = (key, title, count) => el("button", {
+      type: "button", class: `tab${anomalyKind === key ? " active" : ""}${count ? " has-anomalies" : ""}`,
+      onclick: () => { anomalyKind = key; renderAnomalies(); } }, `${title} (${count})`);
+    anomalyKinds.replaceChildren(chip(null, "Все", total), ...anomalies.kinds.map((k) => chip(k.key, k.title, k.count)));
+    const titles = Object.fromEntries(anomalies.kinds.map((k) => [k.key, k.title]));
+    const items = anomalies.items.filter((a) => anomalyKind == null || a.kind === anomalyKind);
+    if (!items.length) {
+      anomalyBox.replaceChildren(el("p", { class: "muted" }, "Аномалий не найдено."));
+      return;
+    }
+    anomalyBox.replaceChildren(el("table", { class: "recon anomalies" },
+      el("thead", {}, el("tr", {}, el("th", {}, "Вид"), el("th", {}, "Что"), el("th", {}, "Подробно"),
+        el("th", { class: "num" }, "Сумма"), el("th", {}, "Открыть"))),
+      el("tbody", {}, ...items.map((a) => {
+        const open = a.drill
+          ? [el("button", { type: "button", class: "link", onclick: () => openDrill({ org, ref, filters, title: a.title,
+            onChanged: () => load(), extra: { period: "turnover", opening: "false",
+              exclude_corr_account_id: anomalies.reformation_ids, ...a.drill } }) }, "проводки")]
+          : a.operation_ids.map((id, i) => el("button", { type: "button", class: "link", onclick: () => showOperation(id) },
+            `№ ${a.operation_numbers[i]}`));
+        return el("tr", { "data-kind": a.kind }, el("td", {}, titles[a.kind]), el("td", {}, a.title),
+          el("td", {}, a.detail), el("td", { class: "num" }, money(a.amount)), el("td", { class: "anomaly-open" }, ...open));
+      }))));
+  }
+
+  function editThresholds() {
+    const fields = anomalies.settings.map((t) => ({ name: t.key, label: t.title, type: "number", required: true,
+      hint: `Стандартно: ${t.default.toLocaleString("ru-RU")}` }));
+    openForm({
+      title: "Пороги аномалий", fields,
+      values: Object.fromEntries(anomalies.settings.map((t) => [t.key, t.value])),
+      onSubmit: async (values) => {
+        const body = Object.fromEntries(Object.entries(values).map(([k, v]) => [k, Number(v)]));
+        if (Object.values(body).some((v) => !Number.isInteger(v) || v < 0)) throw new Error("Нужны целые числа не меньше нуля");
+        await api.put(`/api/organizations/${org.id}/anomaly-settings`, body);
+        toast("Пороги сохранены");
+        load();
+      },
+    });
   }
 
   // расшифровка расходов: только статьи разделов расходов, без ввода остатков и реформации (как в ОПиУ)
@@ -275,9 +343,10 @@ export async function renderDashboard(view) {
     if (!filters.valid()) return;
     try {
       const query = filters.params();
-      [data, costs] = await Promise.all([
+      [data, costs, anomalies] = await Promise.all([
         api.get(`/api/organizations/${org.id}/dashboard/money?${query}`),
         api.get(`/api/organizations/${org.id}/dashboard/costs?${query}`),
+        api.get(`/api/organizations/${org.id}/dashboard/anomalies?${query}`),
       ]);
       render();
     } catch (err) {

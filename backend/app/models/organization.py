@@ -13,6 +13,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -34,6 +35,8 @@ class Organization(Base):
     opening_balance_date: Mapped[date | None] = mapped_column(Date)
     # Период закрыт по эту дату включительно (последний день месяца): операции до неё не меняются
     closed_through: Mapped[date | None] = mapped_column(Date)
+    # Пороги аномалий дашборда (docs/TZ.md, раздел 34, «Детали 26.3»); пусто — стандартные
+    anomaly_settings: Mapped[dict | None] = mapped_column(JSONB)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
