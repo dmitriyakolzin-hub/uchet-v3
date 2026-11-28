@@ -2,6 +2,7 @@
 import { api } from "../api.js";
 import { openPlanGrid } from "../plangrid.js";
 import { renderNorms } from "./plannorms.js";
+import { renderStaff } from "./staff.js";
 import { el, instruction, openForm, toast } from "../ui.js";
 
 const ORG_KEY = "uchet3_org";
@@ -46,7 +47,7 @@ export async function renderBudgets(view) {
   const addButton = el("button", { type: "button", onclick: () => addBudget() }, "Новый бюджет");
   const list = el("div");
   // вкладки (23.1): «Бюджеты и версии» и «Нормативы»
-  let tab = recall(TAB_KEY) === "norms" ? "norms" : "budgets";
+  let tab = ["norms", "staff"].includes(recall(TAB_KEY)) ? recall(TAB_KEY) : "budgets";
   const tabBar = el("div", { class: "tabs", role: "tablist" });
   const budgetsBox = el("div", {},
     instruction("Бюджет — на год, квартал или месяц. Ежемесячный пересмотр — новая версия: копия утверждённой, "
@@ -54,19 +55,22 @@ export async function renderBudgets(view) {
     el("div", { class: "filters" }, el("label", { class: "inline" }, "Год ", yearSelect), addButton),
     list);
   const normsBox = el("div");
+  const staffBox = el("div");
 
   view.replaceChildren(
     el("div", { class: "page-head" }, el("h1", {}, "Бюджеты"), el("label", { class: "inline" }, "Организация ", orgSelect)),
-    tabBar, budgetsBox, normsBox,
+    tabBar, budgetsBox, normsBox, staffBox,
   );
 
   function showTab() {
-    tabBar.replaceChildren(...[["budgets", "Бюджеты и версии"], ["norms", "Нормативы"]].map(([key, label]) =>
+    tabBar.replaceChildren(...[["budgets", "Бюджеты и версии"], ["norms", "Нормативы"], ["staff", "Штатное расписание"]].map(([key, label]) =>
       el("button", { type: "button", role: "tab", class: key === tab ? "tab active" : "tab",
         onclick: () => { tab = key; remember(TAB_KEY, key); showTab(); } }, label)));
     budgetsBox.hidden = tab !== "budgets";
     normsBox.hidden = tab !== "norms";
+    staffBox.hidden = tab !== "staff";
     if (tab === "norms") renderNorms(normsBox, org);
+    if (tab === "staff") renderStaff(staffBox, org);
   }
 
   const canManage = () => org.permissions.includes("supervise");

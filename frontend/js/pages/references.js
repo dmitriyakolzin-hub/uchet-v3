@@ -641,8 +641,10 @@ const TABS = [
         { title: "ФИО", field: "full_name", widthGrow: 2, headerFilter: "input", headerFilterPlaceholder: "поиск" },
         { title: "Таб. №", field: "personnel_number", width: 100, headerFilter: "input", headerFilterPlaceholder: "поиск" },
         { title: "Вн. №", field: "internal_number", width: 100, headerFilter: "input", headerFilterPlaceholder: "поиск" },
-        { title: "Должность", field: "position", widthGrow: 2 },
+        { title: "Должность", field: "position", widthGrow: 2,
+          formatter: (c) => (c.getRow().getData().staff_position_id ? `${c.getValue()} <span class="muted" title="по штатке">◆</span>` : c.getValue()) },
         { title: "ЦФО", field: "cfo_id", widthGrow: 3, formatter: (c) => labels.get(c.getValue()) ?? "", tooltip: (_e, c) => labels.get(c.getValue()) ?? "" },
+        { title: "ЦФУ", field: "executor_id", widthGrow: 1, formatter: (c) => d.executors.find((e) => e.id === c.getValue())?.name ?? "" },
         { title: "Принят", field: "hired_on", width: 110, formatter: date },
         { title: "Уволен", field: "fired_on", width: 110, formatter: date },
         { title: "Юрлицо", field: "legal_entity_id", width: 110, formatter: (c) => d.entities.find((e) => e.id === c.getValue())?.short_name ?? "" },
@@ -660,9 +662,15 @@ const TABS = [
         { name: "personnel_number", label: "Табельный номер" },
         { name: "internal_number", label: "Внутренний номер", hint: "Второй номер сотрудника; не повторяется в организации" },
         { name: "inn", label: "ИНН", nullable: true, hint: "12 цифр" },
+        { name: "staff_position_id", label: "Должность по штатке", type: "select", numeric: true,
+          hint: "ЦФО сотрудника станет ЦФО должности; ЦФУ и название должности — по умолчанию из штатки",
+          options: [["", "— не по штатке —"], ...d.staffPositions.map((p) => [String(p.id), `${p.title} — ${p.cfo_name}`
+            + (p.executor_name ? `, ${p.executor_name}` : "") + (p.is_active ? "" : " (архив)")])] },
         { name: "position", label: "Должность" },
         { name: "cfo_id", label: "ЦФО", type: "select", numeric: true,
           options: [["", "— не указан —"], ...d.cfos.map((c) => [String(c.id), labels.get(c.id) + (c.is_active ? "" : " (архив)")])] },
+        { name: "executor_id", label: "ЦФУ", type: "select", numeric: true,
+          options: [["", "— не указан —"], ...d.executors.filter((e) => e.is_active).map((e) => [String(e.id), e.name])] },
         { name: "hired_on", label: "Дата приёма", type: "date", nullable: true },
         { name: "fired_on", label: "Дата увольнения", type: "date", nullable: true },
         { name: "legal_entity_id", label: "Работодатель (юрлицо)", type: "select", numeric: true,
@@ -815,7 +823,9 @@ export async function renderReferences(view) {
     tabBox,
   );
 
+  let showToken = 0; // запоздавшая загрузка прежней вкладки не затирает новую
   async function show() {
+    const token = ++showToken;
     tabBar.replaceChildren(
       ...TABS.map((t) =>
         el("button", {
@@ -839,12 +849,18 @@ export async function renderReferences(view) {
       need(["nomenclature"], () => api.get("/api/units")),
       need(["employees"], () => api.get(`/api/organizations/${org.id}/articles`)),
       need(["executors"], () => api.get(`/api/organizations/${org.id}/employees`)),
-      need(["executors", "investment-projects"], () => api.get(`/api/organizations/${org.id}/executors`)),
+      need(["executors", "investment-projects", "employees"], () => api.get(`/api/organizations/${org.id}/executors`)),
       need(["contracts"], () => api.get(`/api/organizations/${org.id}/investment-projects`)),
       need(["employees"], () => (canMembers ? api.get(`/api/organizations/${org.id}/members`) : [])),
     ]);
+    // должности штатного расписания (docs/TZ.md, раздел 33, «Детали 25.2») — для поля «Должность по штатке»
+    const now = new Date();
+    const staffPositions = tab.key === "employees"
+      ? (await api.get(`/api/organizations/${org.id}/staff?month=${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`
+        + "&include_inactive=true").catch(() => ({ positions: [] }))).positions : [];
+    if (token !== showToken) return;
     const d = { entities, banks, currencies, counterparties, cfos, units, articles, articleIndex: articleIndex(articles),
-      employees, executors, projects, members, org,
+      employees, executors, projects, members, org, staffPositions,
       rub: currencies.find((c) => c.is_base) };
     const state = { canEdit: org.permissions.includes("edit_reference"), ref: null };
     state.ref = await referenceTab(tabBox, {

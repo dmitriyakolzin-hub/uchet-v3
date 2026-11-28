@@ -1049,3 +1049,11 @@
   статьи (`/articles`) деревом — `articleTree` (строки `_group`, ключ `g:{id}`, суммы подстатей, короткое имя подстатьи,
   `full_name` в подсказке), `dataTree` во всех режимах, `refreshParents` после ввода, `showLevel` (localStorage
   `plangrid.level`), «+ ЦФУ» — `addTreeChild` у подстатьи. ui_smoke дополнен. Тестов 441.
+- 2026-11-28 — 25.1 влита (PR 109). Шаг 25.2 (ветка `etap-25-2-staff`), `docs/TZ.md`, раздел 33 «Детали 25.2». Миграция 0072:
+  `staff_positions` (ЦФО, ЦФУ, название, статья затрат, архив), `staff_position_terms` (с месяца: ставки, оклад, надбавки %),
+  `employees.executor_id`/`staff_position_id`. `app/services/staff.py`: `terms_on`, `fot`, `set_term`, `validate`, `overview`
+  (должности + люди + вакансии + без должности; ветка ЦФО / ЦФУ). API `app/api/staff.py`: `GET /organizations/{id}/staff?month=`
+  (viewer, `_scope` по `cfo_scope`/`executor_scope`), должности и условия — SUPERVISE. `references._check_employee`: должность
+  ставит ЦФО, ЦФУ и название. Интерфейс: вкладка «Штатное расписание» в «Бюджетах» (`js/pages/staff.js`), поля «ЦФУ» и
+  «Должность по штатке» у сотрудника; `references.js: showToken` — запоздавшая загрузка вкладки не затирает новую. ui_smoke:
+  «Свод по ветке» ждёт таблицу свода. Тестов 442.
