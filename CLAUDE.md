@@ -1087,3 +1087,7 @@
   старые черновики (`replace(f, with_drafts=True).lines()`, `created_at`). API `GET /organizations/{id}/dashboard/anomalies`,
   `PUT /organizations/{id}/anomaly-settings` (SUPERVISE); `dashboard.reformation_ids`. Интерфейс: блок «Аномалии»
   в `js/pages/dashboard.js` (виды-вкладки, таблица, «Пороги аномалий»). Тестов 448, ui_smoke дополнен. Этап 26 готов.
+- 2026-11-28 — 26.3 влита (PR 115), этап 26 готов. Ветка `etap-26-4-employee-internal-number`: загрузка операций из Excel
+  ищет сотрудника и по внутреннему № (`excel_import`, колонка «Сотрудник»). Для владельца собраны файлы начисления
+  зарплаты 2026 (Дт 20/44/26 — Кт 70; файл с фамилиями — только в scratchpad `salary_in/`, `salary_out/`, скрипты
+  `salary_tools/`): ждём код статьи ФОТ и коды ЦФО/ЦФУ с сервера. Миграций нет. Тестов 449.

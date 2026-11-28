@@ -285,3 +285,16 @@ def test_cfo_and_executor_found_by_code(client, env):
     debit = operations(client, env)[0]["postings"][0]["debit"]
     assert (debit["cfo"], debit["executor"]) == (env["shop"]["id"], member["id"])
     assert twin["code"] == "М-02"
+
+
+def test_employee_found_by_internal_number(client, env):
+    """Начисление зарплаты из Excel: сотрудник по внутреннему № (ФИО в файлах пишут по-разному)."""
+    emp = client.post(f"{env['o']}/employees", headers=env["h"], json={
+        "full_name": "Иванова Анна Петровна", "internal_number": "3002"}).json()
+    row = op_row(Дата=dt.date(2026, 10, 31), **{"Счёт Дт": "44", "Счёт Кт": "70", "Сумма": 1000,
+                                               "Сотрудник (таб. № или ФИО)": "3002", "ЦФО": "Офис"})
+    resp = upload(client, env, "operations", xlsx(OP_HEADER, [row]))
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["errors"] == []
+    op = client.get(f"/api/operations/{operations(client, env)[0]['id']}", headers=env["h"]).json()
+    assert op["postings"][0]["credit"]["employee"] == emp["id"]
