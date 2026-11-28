@@ -210,6 +210,7 @@ def get_lines(
     project_id: int | None = None,
     project_part: Literal["fact", "paid"] = "fact",
     intragroup: bool = False,
+    pl_section: Annotated[list[str] | None, Query(description="только статьи ОПиУ этих разделов (дашборд)")] = None,
 ):
     """Расшифровка: проводки, из которых сложилась цифра отчёта (те же условия отбора).
     plan_version_id — плановые операции этой версии бюджета вместо факта."""
@@ -228,6 +229,10 @@ def get_lines(
         if article is None or article.organization_id != f.organization_id:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Статья не найдена")
         analytics_in = {**(analytics_in or {}), kind: subtree_ids(db, article_id)}
+    if pl_section:  # расходы дашборда: статьи ОПиУ этих разделов
+        ids = list(db.scalars(select(Article.id).where(Article.organization_id == f.organization_id,
+                                                       Article.pl_section.in_(pl_section))))
+        analytics_in = {**(analytics_in or {}), "pl_item": ids or [0]}
     result = reports.drill(db, f, period, account_ids=account_id, side=side, analytics=_analytics_param(a or []),
                            exclude_corr_account_ids=exclude_corr_account_id, opening=opening,
                            analytics_in=analytics_in, intragroup=intragroup)

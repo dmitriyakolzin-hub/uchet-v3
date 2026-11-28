@@ -1685,7 +1685,22 @@ with sync_playwright() as p:
     expect(page.locator("canvas[aria-label='Остаток денег по дням']")).to_be_visible()
     expect(page.locator("canvas[aria-label='Поступления и выплаты по месяцам']")).to_be_visible()
     expect(page.locator(".dash-panel", has_text="Деньги по счетам и кассам").locator("tr.row-total")).to_contain_text("Итого")
+    # расходы (26.2): карточки, графики, исполнение бюджета; щелчок по строке — расшифровка
+    expect(page.locator(".dash-card", has_text="Расходы за период")).to_be_visible()
+    expect(page.locator(".dash-panel", has_text="Расходы по месяцам")).to_be_visible()  # проведённых расходов нет
+    expect(page.locator(".dash-panel", has_text="Расходы по ЦФО").locator(".dash-empty")).to_be_visible()
+    budget = page.locator(".dash-panel", has_text="Исполнение бюджета расходов")
+    expect(budget).to_be_visible()
+    if budget.locator("tr.clickable-row").count():
+        budget.locator("tr.clickable-row").first.click()
+        expect(page.locator("dialog h2", has_text="Расшифровка")).to_be_visible()
+        page.locator("dialog button", has_text="Закрыть").click()
     page.screenshot(path=f"{OUT}/50_dashboard.png", full_page=True)
+    with page.expect_response(lambda r: "/dashboard/costs" in r.url):
+        page.locator("label", has_text="с черновиками").locator("input").check()
+    expect(page.locator("canvas[aria-label='Расходы по месяцам и разделам']")).to_be_visible()  # черновик из Excel (44)
+    page.wait_for_timeout(1500)  # анимация графиков
+    page.screenshot(path=f"{OUT}/51_dashboard_drafts.png", full_page=True)
 
     # вход сотрудником (22.2): журнал, календарь, имущество; в журнале только свои операции (их нет)
     page.click("#logout")

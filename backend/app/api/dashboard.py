@@ -60,3 +60,42 @@ def get_money(organization_id: int, f: Filter, user: CurrentUser, db: DbSession)
         forecast=[PointOut(date=d, balance=b) for d, b in m.forecast],
         first_gap=PointOut(date=m.first_gap[0], balance=m.first_gap[1]) if m.first_gap else None,
         forecast_note=m.forecast_note, money_account_ids=m.money_account_ids)
+
+
+class ShareOut(BaseModel):
+    key: str
+    title: str
+    amount: Decimal
+    ref_id: int | None
+
+
+class BudgetOut(BaseModel):
+    article_id: int
+    title: str
+    plan: Decimal
+    fact: Decimal
+    pct: Decimal | None
+
+
+class CostsOut(BaseModel):
+    months: list[dict]
+    sections: list[dict]
+    total: Decimal
+    top: list[ShareOut]
+    by_cfo: list[ShareOut]
+    budget: list[BudgetOut]
+    cfo_root: int | None
+    reformation_ids: list[int]
+
+
+@router.get("/organizations/{organization_id}/dashboard/costs", response_model=CostsOut)
+def get_costs(organization_id: int, f: Filter, db: DbSession):
+    """Расходы ОПиУ: по месяцам (12 по концу периода) и разделам, крупнейшие статьи и ЦФО за период,
+    исполнение бюджета по статьям расходов (актуальный утверждённый бюджет)."""
+    c = dashboard.costs(db, f)
+    return CostsOut(
+        months=c.months, sections=[{"key": k, "title": t} for k, t in c.sections], total=c.total,
+        top=[ShareOut(key=s.key, title=s.title, amount=s.amount, ref_id=s.ref_id) for s in c.top],
+        by_cfo=[ShareOut(key=s.key, title=s.title, amount=s.amount, ref_id=s.ref_id) for s in c.by_cfo],
+        budget=[BudgetOut(article_id=b.article_id, title=b.title, plan=b.plan, fact=b.fact, pct=b.pct) for b in c.budget],
+        cfo_root=c.cfo_root, reformation_ids=c.reformation_ids)
