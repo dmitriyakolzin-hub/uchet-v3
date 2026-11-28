@@ -64,3 +64,48 @@ def test_staff(client, env, db, make_user, headers_for, admin):  # noqa: F811
     assert client.delete(f"/api/staff-positions/{seller_id}", headers=h).status_code == 422
     assert client.delete(f"/api/staff-positions/{driver}", headers=h).status_code == 204
     assert client.get(url, headers=h, params={"month": "март"}).status_code == 422
+
+
+def test_fot_plan_and_method_plan(client, env, db):  # noqa: F811
+    """25.3: план ФОТ по штатке (взносы по тарифу юрлица) и колонки «Нормативный» / «Расчётный» «Плана по методам»."""
+    import datetime as dt
+    from decimal import Decimal
+
+    from app.core import payroll_rates as rates
+    from app.models import ReportFormRow
+    from app.services import method_plan
+    from app.services.reports import ReportFilter
+
+    o, h, art = env["o"], env["h"], env["art"]
+    wages, tax = art["Оплата труда — коммерческий персонал"], art["Страховые взносы с оплаты труда"]
+    client.post(f"{o}/staff-positions", headers=h, json={
+        "cfo_id": env["shop"]["id"], "title": "Продавец", "pl_item_id": wages,
+        "term": {"valid_from": "2027-01-01", "headcount": "2", "salary": "50000", "bonus_percent": "10"}})
+    client.post(f"{o}/staff-positions", headers=h, json={
+        "cfo_id": env["logistics"]["id"], "title": "Водитель", "pl_item_id": wages,
+        "term": {"valid_from": "2027-03-01", "headcount": "1", "salary": "60000"}})
+    tariff = env["le"].insurance_tariff
+    ins_seller = rates.insurance(tariff, 2027, Decimal("55000.00"), Decimal("55000.00")) * 2  # февраль, второй месяц
+
+    resp = client.get(f"{o}/staff/fot-plan", headers=h, params={"year": 2027})
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    shop = next(c for c in data["cfos"] if c["cfo_id"] == env["shop"]["id"])
+    assert (shop["fot"]["2"], Decimal(shop["insurance"]["2"])) == ("110000.00", ins_seller)
+    assert data["total"]["fot"]["3"] == "170000.00" and "2" not in next(
+        c for c in data["cfos"] if c["cfo_id"] == env["logistics"]["id"])["fot"]
+    assert Decimal(data["total"]["total"]["2"]) == Decimal("110000.00") + ins_seller
+    # руководитель ЦФО «Торговли» — только своя ветка
+    assert [c["cfo_id"] for c in client.get(f"{o}/staff/fot-plan", headers=env["head"],
+                                            params={"year": 2027}).json()["cfos"]] == [env["shop"]["id"]]
+
+    # «План по методам»: ФОТ по штатке — «Нормативный», взносы по штатке — «Расчётный»
+    for code, article_id in (("2.1", wages), ("2.2", tax)):
+        db.add(ReportFormRow(organization_id=env["org"].id, position=int(code[-1]), code=code, name=code,
+                             kind="article", article_id=article_id))
+    db.commit()
+    f = ReportFilter(organization_id=env["org"].id, date_from=dt.date(2027, 2, 1), date_to=dt.date(2027, 2, 28))
+    rows = {r.row.code: r for r in method_plan.build(db, f, env["version"]["id"], dt.date(2027, 2, 1),
+                                                     today=dt.date(2027, 1, 15))}
+    assert rows["2.1"].values["norm"] == Decimal("110000.00") and "штатка" in rows["2.1"].notes["norm"]
+    assert rows["2.2"].values["calc"] == ins_seller and "по штатке" in rows["2.2"].notes["calc"]

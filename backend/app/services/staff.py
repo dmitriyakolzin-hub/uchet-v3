@@ -135,3 +135,96 @@ def overview(db: Session, organization_id: int, month: dt.date, cfo_ids: set[int
         elif employee.staff_position_id is None:
             unassigned.append(person)
     return Overview(list(rows.values()), unassigned)
+
+
+# --- План ФОТ по штатке (docs/TZ.md, раздел 33, «Детали 25.3») ---
+
+
+def _tariffs(db: Session, organization_id: int) -> dict[int, tuple[int | None, str]]:
+    """ЦФО → (юрлицо, тариф взносов): юрлицо «Компании» в ветке ЦФО, иначе первое юрлицо организации."""
+    from app.models import LegalEntity
+
+    cfos = {c.id: c for c in db.scalars(select(Cfo).where(Cfo.organization_id == organization_id))}
+    entities = {e.id: e for e in db.scalars(select(LegalEntity).where(LegalEntity.organization_id == organization_id))}
+    first = min((e.id for e in entities.values() if e.is_active), default=None)
+    result: dict[int, tuple[int | None, str]] = {}
+    for cfo in cfos.values():
+        entity_id = None
+        for node_id in reversed([int(i) for i in str(cfo.path).split(".")]):
+            node = cfos.get(node_id)
+            if node is not None and node.legal_entity_id:
+                entity_id = node.legal_entity_id
+                break
+        entity_id = entity_id or first
+        tariff = entities[entity_id].insurance_tariff if entity_id in entities else "sme"
+        result[cfo.id] = (entity_id, tariff)
+    return result
+
+
+@dataclass
+class MonthCost:
+    fot: Decimal = ZERO
+    insurance: Decimal = ZERO
+
+    @property
+    def total(self) -> Decimal:
+        return self.fot + self.insurance
+
+
+def year_costs(db: Session, organization_id: int, year: int, cfo_ids: set[int] | None = None,
+               executor_ids: set[int] | None = None, legal_entity_id: int | None = None
+               ) -> dict[int, dict[int, MonthCost]]:
+    """ФОТ и взносы по должностям за год: должность → месяц → суммы. Взносы — по тарифу юрлица ЦФО должности,
+    с начислений одной ставки нарастающим итогом с января (предельная база общего тарифа), × ставки."""
+    from app.core import payroll_rates as rates
+
+    query = select(StaffPosition).where(StaffPosition.organization_id == organization_id, StaffPosition.is_active)
+    if cfo_ids is not None:
+        query = query.where(StaffPosition.cfo_id.in_(cfo_ids))
+    if executor_ids is not None:
+        query = query.where(StaffPosition.executor_id.in_(executor_ids))
+    positions = list(db.scalars(query))
+    tariffs = _tariffs(db, organization_id)
+    if legal_entity_id is not None:
+        positions = [p for p in positions if tariffs.get(p.cfo_id, (None, ""))[0] == legal_entity_id]
+    result: dict[int, dict[int, MonthCost]] = {p.id: {} for p in positions}
+    income_ytd = {p.id: Decimal(0) for p in positions}  # начислено одной ставке с начала года
+    for month in range(1, 13):
+        terms = terms_on(db, [p.id for p in positions], dt.date(year, month, 1))
+        for p in positions:
+            term = terms.get(p.id)
+            if term is None or not term.headcount:
+                continue
+            per_rate = (term.salary * (1 + term.bonus_percent / 100)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            tariff = tariffs.get(p.cfo_id, (None, "sme"))[1]
+            insurance = rates.insurance(tariff, year, per_rate, income_ytd[p.id]) * term.headcount
+            income_ytd[p.id] += per_rate
+            result[p.id][month] = MonthCost(fot(term), insurance.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    return result
+
+
+def has_staff(db: Session, organization_id: int) -> bool:
+    return db.scalar(select(StaffPosition.id).where(StaffPosition.organization_id == organization_id,
+                                                    StaffPosition.is_active).limit(1)) is not None
+
+
+def month_by_article(db: Session, organization_id: int, month: dt.date, cfo_ids: set[int] | None = None,
+                     executor_ids: set[int] | None = None, legal_entity_id: int | None = None
+                     ) -> tuple[dict[int, dict], dict[int, Decimal], int]:
+    """Для «Плана по методам»: ФОТ по статье затрат и ЦФО ({статья: {ЦФО: сумма}}), взносы по ЦФО и число должностей."""
+    costs = year_costs(db, organization_id, month.year, cfo_ids, executor_ids, legal_entity_id)
+    positions = {p.id: p for p in db.scalars(select(StaffPosition).where(StaffPosition.id.in_(list(costs))))}
+    wages: dict[int, dict] = {}
+    insurance: dict[int, Decimal] = {}
+    count = 0
+    for position_id, months in costs.items():
+        cost = months.get(month.month)
+        if cost is None:
+            continue
+        p = positions[position_id]
+        count += 1
+        if p.pl_item_id is not None:
+            bucket = wages.setdefault(p.pl_item_id, {})
+            bucket[p.cfo_id] = bucket.get(p.cfo_id, ZERO) + cost.fot
+        insurance[p.cfo_id] = insurance.get(p.cfo_id, ZERO) + cost.insurance
+    return wages, insurance, count

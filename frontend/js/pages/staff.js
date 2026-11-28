@@ -26,6 +26,13 @@ export async function renderStaff(box, org) {
     return;
   }
   let month = thisMonth();
+  // вид (25.3): штатка на месяц или план ФОТ на год (ФОТ без взносов, взносы по тарифу юрлица, ФОТ со взносами)
+  let view = "month";
+  let year = Number(month.slice(0, 4));
+  const viewBar = el("div", { class: "tabs" });
+  const yearInput = el("input", { type: "number", min: 2000, max: 2100, value: year, "aria-label": "Год плана ФОТ", style: "width:90px" });
+  const yearBox = el("div", { class: "filters" }, el("label", { class: "inline" }, "Год ", yearInput));
+  const fotBox = el("div");
   let cfoFilter = "";
   let withArchive = false;
   const monthInput = el("input", { type: "month", value: month, "aria-label": "Месяц штатки" });
@@ -41,9 +48,64 @@ export async function renderStaff(box, org) {
       + "ставки × оклад × (1 + надбавки %), без страховых взносов. Сотрудника на должность назначают в «Справочниках» → "
       + "«Сотрудники» (поле «Должность по штатке»); вакансии — ставки без людей. Меняют финансовый директор и администратор, "
       + "руководители ЦФО и ЦФУ видят свою ветку."),
-    el("div", { class: "filters" }, el("label", { class: "inline" }, "Месяц ", monthInput),
+    viewBar,
+    el("div", { class: "staff-month" }, el("div", { class: "filters" }, el("label", { class: "inline" }, "Месяц ", monthInput),
       el("label", { class: "inline" }, "ЦФО ", cfoSelect), el("label", { class: "inline" }, archiveBox, " архивные"), addButton),
-    summary, tableBox);
+    summary, tableBox),
+    el("div", { class: "staff-year" }, yearBox,
+      el("p", { class: "muted" }, "ФОТ без взносов = ставки × оклад × (1 + надбавки %); взносы — по тарифу юрлица ЦФО "
+        + "(«Организации» → юрлицо), с начислений одной ставки нарастающим итогом с января, × ставки; ФОТ со взносами — сумма. "
+        + "В бюджет: «Отчёты» → «Управленческий» → «План по методам» — ФОТ по штатке в колонке «1. Нормативный» статьи "
+        + "затрат должности, взносы — в «4. Расчётный» статьи страховых взносов; «Зафиксировать план» записывает их по ЦФО."),
+      fotBox));
+  const monthPart = box.querySelector(".staff-month");
+  const yearPart = box.querySelector(".staff-year");
+  function showView() {
+    viewBar.replaceChildren(...[["month", "Штатка на месяц"], ["year", "План ФОТ на год"]].map(([k, t]) =>
+      el("button", { type: "button", class: `tab${k === view ? " active" : ""}`, onclick: () => { view = k; showView(); } }, t)));
+    monthPart.hidden = view !== "month";
+    yearPart.hidden = view !== "year";
+    if (view === "year") loadYear();
+  }
+  yearInput.addEventListener("change", () => { year = Number(yearInput.value) || year; loadYear(); });
+  const expanded = new Set();
+
+  async function loadYear() {
+    let plan;
+    try {
+      plan = await api.get(`/api/organizations/${org.id}/staff/fot-plan?year=${year}`);
+    } catch (err) {
+      fotBox.replaceChildren(el("p", { class: "error" }, err.message));
+      return;
+    }
+    const months = Array.from({ length: 12 }, (_, i) => i + 1);
+    const cells = (line, key, cls = "") => [...months.map((m) => el("td", { class: `num ${cls}`.trim() },
+      Number(line[key][m] ?? 0) ? money(line[key][m]) : "")), el("td", { class: `num strong ${cls}`.trim() },
+      money(line[`year_${key}`]))];
+    const head = el("tr", {}, el("th", {}, ""), ...months.map((m) => el("th", { class: "num" }, MONTHS[m - 1].slice(0, 3))),
+      el("th", { class: "num" }, "Год"));
+    const rows = [];
+    const lines = (line, title, cls = "") => [
+      el("tr", { class: cls }, el("td", {}, title === "Итого" ? "Итого ФОТ без взносов" : "ФОТ без взносов"), ...cells(line, "fot")),
+      el("tr", { class: cls }, el("td", { class: "muted" }, "взносы"), ...cells(line, "insurance", "muted")),
+      el("tr", { class: `${cls} strong` }, el("td", {}, "ФОТ со взносами"), ...cells(line, "total"))];
+    for (const c of plan.cfos) {
+      const open = expanded.has(c.cfo_id);
+      rows.push(el("tr", { class: "row-total" }, el("td", { colspan: 14 },
+        el("button", { type: "button", class: "tree-toggle", "aria-label": `Должности: ${c.cfo_name}`,
+          onclick: () => { open ? expanded.delete(c.cfo_id) : expanded.add(c.cfo_id); loadYear(); } }, open ? "▾" : "▸"),
+        c.cfo_name)));
+      rows.push(...lines(c, "ЦФО"));
+      if (open) for (const p of c.positions) {
+        rows.push(el("tr", { class: "muted" }, el("td", { style: "padding-left:28px" }, p.title,
+          p.executor_name ? ` (${p.executor_name})` : "", " — со взносами"), ...cells(p, "total")));
+      }
+    }
+    rows.push(el("tr", { class: "row-total" }, el("td", { colspan: 14 }, "Итого")), ...lines(plan.total, "Итого", "row-key"));
+    fotBox.replaceChildren(plan.cfos.length
+      ? el("div", { class: "table-scroll" }, el("table", { class: "recon staff-fot" }, el("thead", {}, head), el("tbody", {}, ...rows)))
+      : el("p", { class: "muted" }, "В штатном расписании нет должностей на этот год."));
+  }
   monthInput.addEventListener("change", () => { if (monthInput.value) { month = monthInput.value; load(); } });
   cfoSelect.addEventListener("change", () => { cfoFilter = cfoSelect.value; load(); });
   archiveBox.addEventListener("change", () => { withArchive = archiveBox.checked; load(); });
@@ -171,7 +233,9 @@ export async function renderStaff(box, org) {
       }
       rows.push(el("tr", { class: p.is_active ? "" : "muted" },
         el("td", {}, p.title, p.is_active ? "" : " (архив)", p.comment ? el("div", { class: "muted small" }, p.comment) : ""),
-        el("td", {}, p.executor_name), el("td", {}, p.pl_item_name),
+        el("td", {}, p.executor_name), el("td", {}, p.pl_item_name
+          || el("span", { class: "over-budget", title: "ФОТ этой должности не попадёт в «Нормативный» — укажите статью затрат" },
+            "⚠ не указана")),
         el("td", { class: "num" }, num(p.term?.headcount)), el("td", { class: "num" }, p.term ? money(p.term.salary) : ""),
         el("td", { class: "num" }, num(p.term?.bonus_percent)), el("td", { class: "num strong" }, money(p.fot)),
         el("td", {}, people(p.people)),
@@ -202,5 +266,6 @@ export async function renderStaff(box, org) {
       tableBox.replaceChildren(el("p", { class: "error" }, err.message));
     }
   }
+  showView();
   await load();
 }
