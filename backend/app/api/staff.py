@@ -249,3 +249,67 @@ def delete_term(term_id: int, user: CurrentUser, db: DbSession) -> Response:
     db.delete(term)
     db.commit()
     return Response(status_code=204)
+
+
+# --- План ФОТ на год по штатке (docs/TZ.md, раздел 33, «Детали 25.3») ---
+
+
+class CostLine(BaseModel):
+    fot: dict[int, Decimal]  # месяц → ФОТ без взносов
+    insurance: dict[int, Decimal]
+    total: dict[int, Decimal]  # ФОТ со взносами
+    year_fot: Decimal
+    year_insurance: Decimal
+    year_total: Decimal
+
+
+class FotPositionOut(CostLine):
+    id: int
+    title: str
+    executor_name: str
+
+
+class FotCfoOut(CostLine):
+    cfo_id: int
+    cfo_name: str
+    positions: list[FotPositionOut]
+
+
+class FotPlanOut(BaseModel):
+    year: int
+    cfos: list[FotCfoOut]
+    total: CostLine
+
+
+def _line(costs: list[dict]) -> dict:
+    fot, insurance = {}, {}
+    for months in costs:
+        for month, cost in months.items():
+            fot[month] = fot.get(month, Decimal("0.00")) + cost.fot
+            insurance[month] = insurance.get(month, Decimal("0.00")) + cost.insurance
+    total = {m: fot[m] + insurance.get(m, Decimal("0.00")) for m in fot}
+    return {"fot": fot, "insurance": insurance, "total": total, "year_fot": sum(fot.values(), Decimal("0.00")),
+            "year_insurance": sum(insurance.values(), Decimal("0.00")), "year_total": sum(total.values(), Decimal("0.00"))}
+
+
+@router.get("/organizations/{organization_id}/staff/fot-plan", response_model=FotPlanOut)
+def fot_plan(organization_id: int, user: CurrentUser, db: DbSession,
+             year: Annotated[int, Query(ge=2000, le=2100)]):
+    """ФОТ без взносов, взносы по тарифу юрлица и ФОТ со взносами по месяцам: должности, ЦФО, итог."""
+    get_organization_viewer(db, user, organization_id)
+    cfos_scope, executors_scope = _scope(db, user, organization_id)
+    costs = service.year_costs(db, organization_id, year, cfos_scope, executors_scope)
+    positions = {p.id: p for p in db.scalars(select(StaffPosition).where(StaffPosition.id.in_(list(costs))))}
+    cfos = {c.id: c for c in db.scalars(select(Cfo).where(Cfo.organization_id == organization_id))}
+    executors = dict(db.execute(select(Executor.id, Executor.name).where(Executor.organization_id == organization_id)).all())
+    by_cfo: dict[int, list[int]] = {}
+    for position_id, p in positions.items():
+        by_cfo.setdefault(p.cfo_id, []).append(position_id)
+    result = []
+    for cfo_id, ids in sorted(by_cfo.items(), key=lambda kv: str(cfos[kv[0]].path) if kv[0] in cfos else ""):
+        items = [FotPositionOut(id=i, title=positions[i].title,
+                                executor_name=executors.get(positions[i].executor_id, "") if positions[i].executor_id else "",
+                                **_line([costs[i]])) for i in sorted(ids, key=lambda i: positions[i].title.lower())]
+        result.append(FotCfoOut(cfo_id=cfo_id, cfo_name=cfos[cfo_id].name if cfo_id in cfos else "", positions=items,
+                                **_line([costs[i] for i in ids])))
+    return FotPlanOut(year=year, cfos=result, total=CostLine(**_line(list(costs.values()))))

@@ -26,6 +26,8 @@ from app.services import reports
 from app.services.management_report import FormulaError, _sign, evaluate, parse_formula
 from app.services.payroll import salary_on
 from app.services.plan_methods import base_window
+from app.services import staff
+from app.services.articles import system_article
 from app.services.plan_norms import effective_methods, norms_on, point_norm, trade_points
 from app.services.reports import ReportFilter
 
@@ -204,7 +206,9 @@ def _point_amounts(db: Session, f: ReportFilter, kind: str, branch: set[int] | N
 
 
 def _norm_values(db: Session, f: ReportFilter, leaves: dict[int, Leaf], branch: set[int] | None,
-                 start: dt.date, end: dt.date) -> None:
+                 start: dt.date, end: dt.date, staff_data=None) -> None:
+    """Нормативный: оклады сотрудников — или, если в организации есть штатное расписание, ФОТ должностей по штатке
+    (docs/TZ.md, раздел 33, «Детали 25.3», решение владельца 5 а); плюс суммы «Нормативный» из «Нормативов»."""
     query = select(Employee).where(Employee.organization_id == f.organization_id, Employee.is_active,
                                    or_(Employee.hired_on.is_(None), Employee.hired_on <= end),
                                    or_(Employee.fired_on.is_(None), Employee.fired_on >= start))
@@ -227,6 +231,32 @@ def _norm_values(db: Session, f: ReportFilter, leaves: dict[int, Leaf], branch: 
     for article_id, bucket in _point_amounts(db, f, "norm", branch, start).items():  # на каждую точку (24.6)
         for point, amount in bucket.items():
             _add(manual.setdefault(article_id, {}), point, amount)
+    if staff_data is not None:  # по штатке: статья затрат должности → ФОТ по ЦФО
+        wages, _insurance, count = staff_data
+        total: dict = {}
+        for bucket in wages.values():
+            for cfo, amount in bucket.items():
+                _add(total, cfo, amount)
+        for leaf in leaves.values():
+            own = leaf.method == "norm"
+            if leaf.article.is_pl:
+                staff_bucket = wages.get(leaf.article.id, {})
+                parts = [f"штатка: {count} должн."] if staff_bucket or own else []
+            elif own:  # статья только ДДС с нормативным методом — весь ФОТ по штатке
+                staff_bucket, parts = total, [f"весь ФОТ по штатке: {count} должн."]
+            else:
+                staff_bucket, parts = {}, []
+            if not staff_bucket and not manual.get(leaf.article.id) and not own:
+                continue
+            bucket = dict(staff_bucket)
+            for cfo, amount in manual.get(leaf.article.id, {}).items():
+                _add(bucket, cfo, amount)
+            if manual.get(leaf.article.id):
+                parts.append("норматив")
+            leaf.by_cfo["norm"] = bucket
+            leaf.notes["norm"] = " + ".join(parts)
+            leaf.values["norm"] = sum(bucket.values(), ZERO)
+        return
     for leaf in leaves.values():
         own = leaf.method == "norm"
         if leaf.article.is_pl:
@@ -375,7 +405,11 @@ def compute(db: Session, f: ReportFilter, version_id: int, month: dt.date, today
         for key, amount, exists in (("cfo", leaf.cfo, present[0]), ("executor", leaf.executor, present[1])):
             if exists or leaf.method == key:
                 leaf.values[key] = amount
-    _norm_values(db, f, leaves, branch, start, end)
+    # штатное расписание (25.3): ФОТ — в «Нормативный», взносы по тарифу юрлица — в «Расчётный» статьи взносов
+    staff_data = None
+    if staff.has_staff(db, f.organization_id):
+        staff_data = staff.month_by_article(db, f.organization_id, start, branch, f.executor_ids, f.legal_entity_id)
+    _norm_values(db, f, leaves, branch, start, end, staff_data)
     _avg_values(db, f, leaves, start, today)
     _fact_values(db, f, leaves, branch, start)
     if itog_scope_ok(f):  # сохранённый «Сверху ИТОГ» — до расчётного: база берётся по ИТОГ
@@ -531,6 +565,17 @@ def compute(db: Session, f: ReportFilter, version_id: int, month: dt.date, today
         if not base:
             note += " — база пустая: нет плана по базовому показателю в этом месяце и версии"
         leaf.notes["calc"] = note
+
+    # взносы по штатке — статье страховых взносов, если у неё нет своего расчётного норматива
+    insurance_article = system_article(db, f.organization_id, "insurance")
+    if staff_data is not None and insurance_article is not None and insurance_article.id in leaves \
+            and insurance_article.id not in calc_norms:
+        leaf = leaves[insurance_article.id]
+        by_cfo_ins = {cfo: v for cfo, v in staff_data[1].items() if v}
+        leaf.values["calc"], leaf.by_cfo["calc"] = sum(by_cfo_ins.values(), ZERO), by_cfo_ins
+        leaf.notes["calc"] = "взносы по штатке (тариф юрлица ЦФО)"
+        done.add(insurance_article.id)
+        calc_norms[insurance_article.id] = None  # база для расчётных статей — эта колонка 4
 
     for article_id, leaf in leaves.items():
         if article_id in calc_norms or leaf.method == "calc":
