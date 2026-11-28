@@ -109,3 +109,30 @@ def test_fot_plan_and_method_plan(client, env, db):  # noqa: F811
                                                      today=dt.date(2027, 1, 15))}
     assert rows["2.1"].values["norm"] == Decimal("110000.00") and "штатка" in rows["2.1"].notes["norm"]
     assert rows["2.2"].values["calc"] == ins_seller and "по штатке" in rows["2.2"].notes["calc"]
+
+
+def test_executor_head_staff_page(client, env, db, make_user, headers_for, admin):  # noqa: F811
+    """25.4: руководителю ЦФУ доступно всё, что нужно вкладке «Штатное расписание» (только свой ЦФУ)."""
+    o, h = env["o"], env["h"]
+    executor = client.post(f"{o}/executors", headers=h, json={"name": "Склад"}).json()
+    client.post(f"{o}/staff-positions", headers=h, json={
+        "cfo_id": env["logistics"]["id"], "executor_id": executor["id"], "title": "Кладовщик",
+        "term": {"valid_from": "2027-01-01", "headcount": "1", "salary": "45000"}})
+    client.post(f"{o}/staff-positions", headers=h, json={
+        "cfo_id": env["logistics"]["id"], "title": "Водитель",
+        "term": {"valid_from": "2027-01-01", "headcount": "1", "salary": "60000"}})
+    boss = make_user(login="sklad")
+    client.put(f"/api/users/{boss.id}/memberships", headers=headers_for(admin), json={"memberships": [
+        {"organization_id": env["org"].id, "role": "executor_head", "executor_id": executor["id"]}]})
+    bh = headers_for(boss)
+    for path in ("cfos", "executors", "articles"):
+        assert client.get(f"{o}/{path}", headers=bh).status_code == 200, path
+    org = next(x for x in client.get("/api/organizations", headers=bh).json() if x["id"] == env["org"].id)
+    assert org["role"] == "executor_head"
+    titles = [p["title"] for p in client.get(f"{o}/staff", headers=bh, params={"month": "2027-01"}).json()["positions"]]
+    assert titles == ["Кладовщик"]
+    plan = client.get(f"{o}/staff/fot-plan", headers=bh, params={"year": 2027}).json()
+    assert plan["total"]["fot"]["1"] == "45000.00"
+    assert client.post(f"{o}/staff-positions", headers=bh, json={
+        "cfo_id": env["logistics"]["id"], "title": "Х",
+        "term": {"valid_from": "2027-01-01", "headcount": "1", "salary": "1"}}).status_code == 403

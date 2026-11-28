@@ -63,7 +63,12 @@ export async function renderBudgets(view) {
   );
 
   function showTab() {
-    tabBar.replaceChildren(...[["budgets", "Бюджеты и версии"], ["norms", "Нормативы"], ["staff", "Штатное расписание"]].map(([key, label]) =>
+    // руководителю ЦФУ на этой странице — только штатное расписание своего ЦФУ (docs/TZ.md, раздел 33, «Детали 25.4»)
+    const onlyStaff = org.role === "executor_head";
+    if (onlyStaff) tab = "staff";
+    const tabs = [["budgets", "Бюджеты и версии"], ["norms", "Нормативы"], ["staff", "Штатное расписание"]]
+      .filter(([key]) => !onlyStaff || key === "staff");
+    tabBar.replaceChildren(...tabs.map(([key, label]) =>
       el("button", { type: "button", role: "tab", class: key === tab ? "tab active" : "tab",
         onclick: () => { tab = key; remember(TAB_KEY, key); showTab(); } }, label)));
     budgetsBox.hidden = tab !== "budgets";
