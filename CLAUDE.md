@@ -1064,3 +1064,7 @@
   `insurance` получает «Расчётный» по штатке, если нет своего норматива (`calc_norms[id] = None`, `done`). API
   `GET /organizations/{id}/staff/fot-plan?year=` (viewer, ветка/ЦФУ). Интерфейс: `staff.js` — «Штатка на месяц» / «План ФОТ
   на год», ⚠ у должности без статьи затрат. Тестов 443, ui_smoke дополнен.
+- 2026-11-28 — 25.3 влита (PR 111). Шаг 25.4 (ветка `etap-25-4-staff-access`), `docs/TZ.md`, раздел 33 «Детали 25.4». Миграций нет.
+  `app.js: LIMITED.executor_head` + «budgets»; `budgets.js: showTab` — руководителю ЦФУ (`org.role === "executor_head"`) только
+  вкладка «Штатное расписание». Тест `test_executor_head_staff_page`. Тестов 444. Этап 25 готов.
+
