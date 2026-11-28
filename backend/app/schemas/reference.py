@@ -264,6 +264,8 @@ class EmployeeCreate(BaseModel):
     legal_entity_id: int | None = None  # работодатель
     pl_item_id: int | None = None  # статья затрат ОПиУ для начисленной зарплаты
     user_id: int | None = None  # пользователь системы (МОЛ видит своё имущество)
+    executor_id: int | None = None  # ЦФУ (docs/TZ.md, раздел 33)
+    staff_position_id: int | None = None  # должность по штатному расписанию
 
 
 class EmployeeUpdate(BaseModel):
@@ -278,6 +280,8 @@ class EmployeeUpdate(BaseModel):
     legal_entity_id: int | None = None
     pl_item_id: int | None = None
     user_id: int | None = None
+    executor_id: int | None = None
+    staff_position_id: int | None = None
     is_active: bool | None = None
 
 
@@ -295,6 +299,8 @@ class EmployeeOut(_Out):
     legal_entity_id: int | None
     pl_item_id: int | None
     user_id: int | None = None
+    executor_id: int | None = None
+    staff_position_id: int | None = None
     is_active: bool
 
 

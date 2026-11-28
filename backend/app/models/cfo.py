@@ -96,6 +96,10 @@ class Employee(OrgScoped, Base):
     pl_item_id: Mapped[int | None] = mapped_column(ForeignKey("articles.id", ondelete="RESTRICT"))
     # пользователь системы: МОЛ видит своё имущество и подтверждает получение (docs/TZ.md, раздел 28)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    # штатное расписание (docs/TZ.md, раздел 33, «Детали 25.2»): ЦФУ и должность по штатке
+    executor_id: Mapped[int | None] = mapped_column(ForeignKey("executors.id", ondelete="SET NULL"))
+    staff_position_id: Mapped[int | None] = mapped_column(ForeignKey("staff_positions.id", ondelete="SET NULL"),
+                                                          index=True)
 
 
 class Executor(OrgScoped, Base):

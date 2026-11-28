@@ -45,6 +45,7 @@ from app.models.reference import (
     Warehouse,
 )
 from app.models.plan_norm import PlanNorm
+from app.models.staff import StaffPosition, StaffPositionTerm
 from app.models.report_form import ReportFormRow
 from app.models.user import User
 
@@ -53,6 +54,8 @@ __all__ = [
     "AccountAnalytic",
     "Article",
     "PlanNorm",
+    "StaffPosition",
+    "StaffPositionTerm",
     "AssetCategory",
     "AssetDisposal",
     "AssetDisposalItem",

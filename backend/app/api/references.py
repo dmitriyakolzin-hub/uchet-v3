@@ -19,6 +19,7 @@ from app.models import (
     Currency,
     Employee,
     Executor,
+    StaffPosition,
     NoteLabel,
     FixedAsset,
     InvestmentProject,
@@ -184,6 +185,14 @@ def _check_employee(db, employee: Employee, _creating: bool) -> None:
             raise ValueError("Статья затрат — только статья ОПиУ")
         if is_group(db, article.id):
             raise ValueError(f"«{article.name}» — группа статей, выберите подстатью")
+    if employee.staff_position_id is not None:  # должность по штатке: ЦФО — её, ЦФУ и название — по умолчанию её
+        position = db.get(StaffPosition, employee.staff_position_id)
+        if position is not None:
+            employee.cfo_id = position.cfo_id
+            if employee.executor_id is None:
+                employee.executor_id = position.executor_id
+            if not employee.position:
+                employee.position = position.title
     if employee.hired_on and employee.fired_on and employee.fired_on < employee.hired_on:
         raise ValueError("Дата увольнения раньше даты приёма")
     if employee.user_id is not None:  # пользователь — с ролью в этой организации, один сотрудник на пользователя
@@ -289,8 +298,10 @@ for resource in (
         conflict_message="Сотрудник с таким табельным или внутренним номером уже есть",
         order_by=lambda m: [m.full_name],
         refs={"cfo_id": Ref(Cfo, "ЦФО"), "legal_entity_id": LEGAL_ENTITY,
-              "pl_item_id": Ref(Article, "Статья затрат")},
-        nullable_fields={"inn", "cfo_id", "hired_on", "fired_on", "legal_entity_id", "pl_item_id", "user_id"},
+              "pl_item_id": Ref(Article, "Статья затрат"), "executor_id": Ref(Executor, "ЦФУ"),
+              "staff_position_id": Ref(StaffPosition, "Должность по штатке")},
+        nullable_fields={"inn", "cfo_id", "hired_on", "fired_on", "legal_entity_id", "pl_item_id", "user_id",
+                         "executor_id", "staff_position_id"},
         check=_check_employee,
     ),
     OrgResource(  # категории имущества (docs/TZ.md, раздел 28); добавляют и бухгалтер, оператор АХО

@@ -792,6 +792,20 @@ with sync_playwright() as p:
     d.locator("button[type=submit]").click()
     expect(page.locator(".norms-section", has_text="Фактический").locator("tbody tr")).to_contain_text("50 000,00")
     page.screenshot(path=f"{OUT}/27a_norms.png", full_page=True)
+    # штатное расписание (шаг 25.2): должность, ставки, оклад, надбавки — ФОТ в месяц
+    page.click("button.tab:has-text('Штатное расписание')")
+    page.click("button:has-text('+ Должность')")
+    d = page.locator("dialog[open]")
+    d.locator("[name=cfo_id]").select_option(index=1)
+    d.locator("[name=title]").fill("Кассир")
+    d.locator("[name=headcount]").fill("2")
+    d.locator("[name=salary]").fill("40 000")
+    d.locator("[name=bonus_percent]").fill("10")
+    d.locator("button[type=submit]").click()
+    staff_row = page.locator("table.staff tr", has_text="Кассир")
+    expect(staff_row).to_contain_text(re.compile(r"88\s000,00"))
+    expect(staff_row).to_contain_text("2")
+    page.screenshot(path=f"{OUT}/27b_staff.png", full_page=True)
     page.click("button.tab:has-text('Бюджеты и версии')")
     page.click("#nav a[data-page=budgets]")
     page.click("text=Новый бюджет")
@@ -939,6 +953,7 @@ with sync_playwright() as p:
     page.click("button.tab:has-text('Свод по ветке')")
     rent = page.locator(".tabulator-row", has_text="Аренда").first
     expect(rent.locator(".tabulator-cell[tabulator-field='2027-01']")).to_have_text("1 500,50")
+    expect(rent.locator(".tabulator-data-tree-control")).to_have_count(1)  # дождаться таблицы свода
     rent.locator(".tabulator-data-tree-control").click()
     expect(page.locator(".tabulator-row", has_text="свой план")).to_contain_text("1 500,50")
     page.screenshot(path=f"{OUT}/28b_plan_branch.png", full_page=True)
