@@ -7,6 +7,7 @@ import { renderCalendar } from "./pages/calendar.js";
 import { renderClosing } from "./pages/closing.js";
 import { renderCommon } from "./pages/common.js";
 import { renderCurrencies } from "./pages/currencies.js";
+import { renderDashboard } from "./pages/dashboard.js";
 import { renderFixedAssets } from "./pages/fixedassets.js";
 import { renderImport } from "./pages/import.js";
 import { renderJournal } from "./pages/journal.js";
@@ -22,6 +23,7 @@ import { el } from "./ui.js";
 
 const PAGES = {
   journal: { title: "Журнал операций", render: renderJournal },
+  dashboard: { title: "Дашборд", render: renderDashboard },
   money: { title: "Деньги", render: renderMoney },
   calendar: { title: "Платёжный календарь", render: renderCalendar },
   opening: { title: "Начальные остатки", render: renderOpening },
@@ -62,7 +64,7 @@ function showLogin() {
 // роли с узким меню: сотрудник — свои операции и заявки (раздел 30); руководитель ЦФУ — только заявки на оплату
 // и на имущество (docs/TZ.md, разделы 24, 28); инженер, оператор АХО, МОЛ —
 // только имущество (раздел 28). Если во всех организациях у пользователя такие роли — меню из их разделов.
-const LIMITED = { employee: ["journal", "calendar", "assets"], executor_head: ["journal", "reports", "calendar", "assets", "budgets"], engineer: ["assets"], aho_operator: ["assets"], mol: ["assets"] };
+const LIMITED = { employee: ["journal", "calendar", "assets"], executor_head: ["journal", "dashboard", "reports", "calendar", "assets", "budgets"], engineer: ["assets"], aho_operator: ["assets"], mol: ["assets"] };
 const limitedPages = () => {
   if (me.is_admin || !me.memberships?.length || !me.memberships.every((m) => LIMITED[m.role])) return null;
   // «видит все заявки / всё имущество» (22.6) добавляет календарь и имущество в узкое меню

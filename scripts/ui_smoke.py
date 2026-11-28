@@ -52,7 +52,7 @@ with sync_playwright() as p:
     page.on("pageerror", lambda e: errors.append(str(e)))
 
     login(page, "admin", "admin-pass-123")
-    expect(page.locator("#nav a")).to_have_count(19)
+    expect(page.locator("#nav a")).to_have_count(20)
     expect(page.locator("#nav a.active")).to_have_text("Журнал операций")  # открывается первым
     page.click("#nav a[data-page=organizations]")
 
@@ -1678,6 +1678,15 @@ with sync_playwright() as p:
     page.screenshot(path=f"{OUT}/36_suppliers.png", full_page=True)
     page.click("button.tab:has-text('Заявки')")
 
+    # дашборд (шаг 26.1): деньги — карточки, графики остатка и поступлений/выплат, счета и кассы
+    page.click("#nav a[data-page=dashboard]")
+    expect(page.locator("h1", has_text="Дашборд")).to_be_visible()
+    expect(page.locator(".dash-card").first).to_contain_text("Деньги на")
+    expect(page.locator("canvas[aria-label='Остаток денег по дням']")).to_be_visible()
+    expect(page.locator("canvas[aria-label='Поступления и выплаты по месяцам']")).to_be_visible()
+    expect(page.locator(".dash-panel", has_text="Деньги по счетам и кассам").locator("tr.row-total")).to_contain_text("Итого")
+    page.screenshot(path=f"{OUT}/50_dashboard.png", full_page=True)
+
     # вход сотрудником (22.2): журнал, календарь, имущество; в журнале только свои операции (их нет)
     page.click("#logout")
     login(page, "emp", "emp-password-1")
@@ -1693,7 +1702,7 @@ with sync_playwright() as p:
     # вход под CEO
     page.click("#logout")
     login(page, "ceo", "ceo-password-1")
-    expect(page.locator("#nav a")).to_have_count(18)  # нет «Пользователи»
+    expect(page.locator("#nav a")).to_have_count(19)  # нет «Пользователи»
     page.click("#nav a[data-page=organizations]")
     expect(page.locator("text=Добавить организацию")).to_have_count(0)
     expect(page.locator(".tabulator").first.locator(".tabulator-row")).to_have_count(1)  # видит только свою

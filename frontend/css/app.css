@@ -463,3 +463,14 @@ table.asset-requests tbody tr { cursor: pointer; }
 .tree-toggle-space { display: inline-block; width: 16px; }
 .tree-levels { display: flex; gap: 10px; align-items: center; margin: 4px 0 6px; font-size: 13px; }
 .plan-group-row { font-weight: 600; background: #f7f8fa; }
+/* дашборд (раздел 34) */
+.dash-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 12px 0; }
+.dash-card { background: var(--surface, #fff); border: 1px solid #e4e7ec; border-radius: 8px; padding: 12px 14px; }
+.dash-card .dash-value { font-size: 20px; font-weight: 700; margin-top: 4px; }
+.dash-card.good .dash-value { color: #067647; }
+.dash-card.bad .dash-value { color: #b42318; }
+.dash-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
+.dash-panel { background: var(--surface, #fff); border: 1px solid #e4e7ec; border-radius: 8px; padding: 12px 14px; }
+.dash-panel h2 { font-size: 15px; margin: 0 0 8px; }
+.dash-chart { position: relative; height: 280px; }
+@media (max-width: 520px) { .dash-grid { grid-template-columns: 1fr; } }

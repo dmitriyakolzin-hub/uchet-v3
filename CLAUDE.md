@@ -1067,4 +1067,12 @@
 - 2026-11-28 — 25.3 влита (PR 111). Шаг 25.4 (ветка `etap-25-4-staff-access`), `docs/TZ.md`, раздел 33 «Детали 25.4». Миграций нет.
   `app.js: LIMITED.executor_head` + «budgets»; `budgets.js: showTab` — руководителю ЦФУ (`org.role === "executor_head"`) только
   вкладка «Штатное расписание». Тест `test_executor_head_staff_page`. Тестов 444. Этап 25 готов.
+- 2026-11-28 — 25.4 влита (PR 112). Этап 26 «Дашборд» — `docs/TZ.md`, раздел 34 (ответы «1 а, 2 а, 3 б, 4 а»). Шаг 26.1
+  (ветка `etap-26-1-dashboard-money`), миграций нет. Chart.js 4.4.4 (MIT) — `frontend/vendor/chartjs/chart.umd.js`.
+  `app/services/dashboard.py: money(db, f, forecast)` — через `ReportFilter.lines`: остатки по счетам/кассам (с переводами),
+  остаток по дням и 12 месяцев поступлений/выплат (без переводов между деньгами и ввода остатков), прогноз
+  `calendar.grid` на 30 дней (без фильтра ЦФО/ЦФУ и не для руководителей). API `app/api/dashboard.py`:
+  `GET /organizations/{id}/dashboard/money` (Filter отчётов). Интерфейс: страница «Дашборд» (`js/pages/dashboard.js`:
+  карточки, линия с прогнозом, столбики с расшифровкой `openDrill`), руководителю ЦФУ — в меню. Аренда 2026 (файл владельца,
+  в репозиторий не кладём): файл загрузки готов, ждём список ЦФО с сервера для кодов. Тестов 445, ui_smoke дополнен.
 
