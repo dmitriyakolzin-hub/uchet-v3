@@ -78,7 +78,7 @@ OPERATION_COLUMNS = [
     Column("Контрагент (ИНН или наименование)", "counterparty", False, 28, True),
     Column("Договор №", "contract", False, 14, True, "Номер договора с этим контрагентом"),
     Column("Расчётный счёт (номер)", "bank_account", False, 24, True, "20 цифр"),
-    Column("Сотрудник (таб. № или ФИО)", "employee", False, 24, True),
+    Column("Сотрудник (таб. № или ФИО)", "employee", False, 24, True, "Табельный №, внутренний № или ФИО"),
     Column("Номенклатура (артикул или наименование)", "nomenclature", False, 28, True),
     Column("Склад", "warehouse", False, 18, True),
     Column("Основное средство (инв. № или наименование)", "fixed_asset", False, 28, True,
@@ -514,6 +514,7 @@ class _OperationsImporter:
             return self._one([b for b in self.bank_accounts if b.number == digits], "Расчётный счёт", text).id
         if kind == "employee":
             found = [e for e in self.employees if e.personnel_number and e.personnel_number == text]
+            found = found or [e for e in self.employees if e.internal_number and e.internal_number == text]
             return self._one(found or self._by_name(self.employees, text, "full_name"), "Сотрудник", text).id
         if kind == "nomenclature":
             found = [n for n in self.nomenclature if n.article and n.article.strip().lower() == text.lower()]
