@@ -88,6 +88,8 @@ OPERATION_COLUMNS = [
     Column("Описание", "description", False, 40),
     Column("ЦФО Кт", "cfo_credit", False, 18, True,
            "Необязательно: ЦФО кредита, если он другой (например, Дт 90.02 — точка, Кт 40 — производство)"),
+    Column("Статья ДДС", "cash_flow_article", False, 24, False,
+           "Необязательно: своя статья ДДС для денег, если «Статья» — только ОПиУ (например, расход наличными)"),
 ]
 
 COUNTERPARTY_COLUMNS = [
@@ -571,6 +573,16 @@ class _OperationsImporter:
                     sides[side].cash_flow_item = article.id
                 if "pl_item" in required and article.is_pl:
                     sides[side].pl_item = article.id
+        if _text(row.get("cash_flow_article")):  # своя статья ДДС на стороне денег
+            flow = self.article(row.get("cash_flow_article"))
+            if not flow.is_cash_flow:
+                raise RowProblem(f"«Статья ДДС»: «{flow.name}» — не статья ДДС")
+            flow_sides = [side for side, account in (("debit", debit), ("credit", credit))
+                          if "cash_flow_item" in {a.kind for a in account.analytics}]
+            if not flow_sides:
+                raise RowProblem(f"«Статья ДДС»: на счетах {debit.code} и {credit.code} статья ДДС не ведётся")
+            for side in flow_sides:
+                sides[side].cash_flow_item = flow.id
         if _text(row.get("cfo_credit")):  # свой ЦФО у кредита
             credit_needs = {a.kind for a in credit.analytics}
             if "cfo" not in credit_needs:

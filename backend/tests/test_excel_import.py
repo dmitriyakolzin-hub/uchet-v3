@@ -13,7 +13,7 @@ XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 OP_HEADER = ["Дата*", "Операция", "Юрлицо (ИНН)", "Статья", "Счёт Дт*", "Счёт Кт*", "Сумма*", "Валюта",
              "Количество", "Контрагент (ИНН или наименование)", "Договор №", "Расчётный счёт (номер)",
              "Сотрудник (таб. № или ФИО)", "Номенклатура (артикул или наименование)", "Склад",
-             "Основное средство (инв. № или наименование)", "ЦФО", "ЦФУ", "Описание", "ЦФО Кт"]
+             "Основное средство (инв. № или наименование)", "ЦФО", "ЦФУ", "Описание", "ЦФО Кт", "Статья ДДС"]
 
 
 def xlsx(header, rows) -> bytes:
@@ -312,3 +312,19 @@ def test_credit_cfo_column(client, env):
     op = client.get(f"/api/operations/{operations(client, env)[0]['id']}", headers=env["h"]).json()
     company = next(c for c in client.get(f"{env['o']}/cfos", headers=env["h"]).json() if c["name"] == "Компания")
     assert (op["postings"][0]["debit"]["cfo"], op["postings"][0]["credit"]["cfo"]) == (env["shop"]["id"], company["id"])
+
+
+def test_cash_flow_article_column(client, env):
+    """«Статья ДДС»: расход наличными по статье только ОПиУ — у денег своя статья ДДС."""
+    base = {"Дата": dt.date(2026, 10, 31), "Счёт Дт": "26", "Счёт Кт": "51", "Сумма": 700, "ЦФО": "Офис",
+            "Статья": "Прочие управленческие расходы", "Расчётный счёт (номер)": BANK_NUMBER,
+            "Статья ДДС": "Прочие выплаты"}
+    bad = {**base, "Статья ДДС": "Прочие управленческие расходы"}
+    result = upload(client, env, "operations", xlsx(OP_HEADER, [op_row(**base), op_row(**bad)])).json()
+    assert len(result["created"]) == 1 and result["incomplete"] == []
+    assert [e["row"] for e in result["errors"]] == [3] and "не статья ДДС" in result["errors"][0]["error"]
+    op = client.get(f"/api/operations/{operations(client, env)[0]['id']}", headers=env["h"]).json()
+    arts = {a["name"]: a["id"] for a in client.get(f"{env['o']}/articles", headers=env["h"]).json()}
+    p = op["postings"][0]
+    assert (p["debit"]["pl_item"], p["credit"]["cash_flow_item"]) == (arts["Прочие управленческие расходы"],
+                                                                     arts["Прочие выплаты"])
