@@ -13,7 +13,7 @@ XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 OP_HEADER = ["Дата*", "Операция", "Юрлицо (ИНН)", "Статья", "Счёт Дт*", "Счёт Кт*", "Сумма*", "Валюта",
              "Количество", "Контрагент (ИНН или наименование)", "Договор №", "Расчётный счёт (номер)",
              "Сотрудник (таб. № или ФИО)", "Номенклатура (артикул или наименование)", "Склад",
-             "Основное средство (инв. № или наименование)", "ЦФО", "ЦФУ", "Описание"]
+             "Основное средство (инв. № или наименование)", "ЦФО", "ЦФУ", "Описание", "ЦФО Кт"]
 
 
 def xlsx(header, rows) -> bytes:
@@ -298,3 +298,17 @@ def test_employee_found_by_internal_number(client, env):
     assert resp.json()["errors"] == []
     op = client.get(f"/api/operations/{operations(client, env)[0]['id']}", headers=env["h"]).json()
     assert op["postings"][0]["credit"]["employee"] == emp["id"]
+
+
+def test_credit_cfo_column(client, env):
+    """«ЦФО Кт»: у кредита свой ЦФО (себестоимость: Дт 90.02 — точка, Кт производства — его ЦФО)."""
+    base = {"Дата": dt.date(2026, 10, 31), "Счёт Дт": "26", "Счёт Кт": "20", "Сумма": 500, "ЦФО": "Офис",
+            "Статья": "Прочие управленческие расходы"}
+    good = op_row(**base, **{"ЦФО Кт": "Компания"})
+    bad = op_row(**{**base, "Счёт Кт": "60.01", "Контрагент (ИНН или наименование)": "7702222222", "ЦФО Кт": "Компания"})
+    result = upload(client, env, "operations", xlsx(OP_HEADER, [good, bad])).json()
+    assert len(result["created"]) == 1
+    assert [e["row"] for e in result["errors"]] == [3] and "ЦФО Кт" in result["errors"][0]["error"]
+    op = client.get(f"/api/operations/{operations(client, env)[0]['id']}", headers=env["h"]).json()
+    company = next(c for c in client.get(f"{env['o']}/cfos", headers=env["h"]).json() if c["name"] == "Компания")
+    assert (op["postings"][0]["debit"]["cfo"], op["postings"][0]["credit"]["cfo"]) == (env["shop"]["id"], company["id"])

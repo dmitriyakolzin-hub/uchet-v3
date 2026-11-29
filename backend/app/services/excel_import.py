@@ -86,6 +86,8 @@ OPERATION_COLUMNS = [
     Column("ЦФО", "cfo", False, 22, True, "Код ЦФО, путь «Компания / … / Магазин» или название"),
     Column("ЦФУ", "executor", False, 22, True, "Код ЦФУ, «Отдел / Исполнитель» или название; ставится там же, где ЦФО"),
     Column("Описание", "description", False, 40),
+    Column("ЦФО Кт", "cfo_credit", False, 18, True,
+           "Необязательно: ЦФО кредита, если он другой (например, Дт 90.02 — точка, Кт 40 — производство)"),
 ]
 
 COUNTERPARTY_COLUMNS = [
@@ -569,6 +571,11 @@ class _OperationsImporter:
                     sides[side].cash_flow_item = article.id
                 if "pl_item" in required and article.is_pl:
                     sides[side].pl_item = article.id
+        if _text(row.get("cfo_credit")):  # свой ЦФО у кредита
+            credit_needs = {a.kind for a in credit.analytics}
+            if "cfo" not in credit_needs:
+                raise RowProblem(f"«ЦФО Кт»: на счёте {credit.code} ЦФО не ведётся")
+            sides["credit"].cfo = self.resolve("cfo", row.get("cfo_credit"), entity, counterparty)
         self.unused.append(([k for k in values if k not in used], used, debit.code, credit.code))
         return PostingIn(
             debit_account_id=debit.id, credit_account_id=credit.id, amount=amount,
