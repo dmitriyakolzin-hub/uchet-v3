@@ -31,6 +31,7 @@ export function planFactReport({ box, ctx }) {
     ...TREE_OPTIONS,
     columns: [{ title: "Статья", field: "title" }],
     columnDefaults: { headerWordWrap: true },
+    fitWindow: true,
     rowFormatter: (row) => {
       const r = row.getData();
       row.getElement().classList.toggle("row-total", BOLD.has(r.kind));

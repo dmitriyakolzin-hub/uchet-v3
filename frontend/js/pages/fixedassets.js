@@ -214,7 +214,7 @@ export async function renderFixedAssets(view) {
     const monthSelect = el("select", { class: "inline-select", "aria-label": "Месяц" },
       ...MONTHS.map((m, i) => el("option", { value: i + 1, selected: i + 1 === period.month }, m)));
     const yearSelect = el("select", { class: "inline-select", "aria-label": "Год" },
-      ...[0, 1, 2].map((d) => today.getFullYear() - d).map((y) => el("option", { value: y, selected: y === period.year }, y)));
+      ...[-1, 0, 1, 2].map((d) => today.getFullYear() - d).map((y) => el("option", { value: y, selected: y === period.year }, y)));
     const change = () => { period = { year: Number(yearSelect.value), month: Number(monthSelect.value) }; renderDepreciation(); };
     monthSelect.addEventListener("change", change);
     yearSelect.addEventListener("change", change);

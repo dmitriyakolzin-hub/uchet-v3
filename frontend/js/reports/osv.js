@@ -61,6 +61,7 @@ export function osvReport({ box, ctx }) {
     dataTreeStartExpanded: false,
     dataTreeChildIndent: 18,
     index: "account_id",
+    fitWindow: true,
     columns: [
       { title: "Счёт", field: "code", width: 95, headerSort: false },
       { title: "Наименование", field: "name", minWidth: 180, widthGrow: 2.5, headerSort: false,

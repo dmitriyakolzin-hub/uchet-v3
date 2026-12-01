@@ -29,6 +29,7 @@ export function columnsReport({ box, ctx, path, hint, fileName, onDetails, first
     index: "key",
     ...TREE_OPTIONS,
     columns: [{ title: "Статья", field: "title" }],
+    fitWindow: true,
     rowFormatter: (row) => {
       const r = row.getData();
       row.getElement().classList.toggle("row-total", BOLD.has(r.kind));

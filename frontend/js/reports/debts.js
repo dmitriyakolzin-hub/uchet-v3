@@ -36,6 +36,7 @@ export function debtsReport({ box, ctx }) {
     },
   });
   const table = makeTable(tableBox, {
+    fitWindow: true,
     dataTree: true, dataTreeStartExpanded: false, dataTreeChildIndent: 18, index: "key",
     columnDefaults: { headerWordWrap: true },
     columns: [

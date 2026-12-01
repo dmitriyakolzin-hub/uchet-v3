@@ -5,7 +5,7 @@ import { api } from "../api.js";
 import { PLAN_METHODS } from "../articles.js";
 import { money, parseNumber } from "../format.js";
 import { openPlanCells } from "../plancells.js";
-import { el, instruction, openForm, resizableColumns, toast } from "../ui.js";
+import { el, fitBox, instruction, openForm, resizableColumns, toast } from "../ui.js";
 
 const MONTHS = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь",
   "Ноябрь", "Декабрь"];
@@ -294,7 +294,12 @@ export function methodPlan({ box, ctx }) {
       applyTree();
     };
     const table = el("table", { class: "recon method-plan" }, el("thead", {}, head), el("tbody", {}, ...body));
-    tableBox.replaceChildren(levels, el("div", { class: "table-scroll method-plan-scroll" }, table));
+    const scroll = el("div", { class: "table-scroll method-plan-scroll" }, table);
+    tableBox.replaceChildren(levels, scroll);
+    requestAnimationFrame(() => {  // высота до низа окна — шапка и первая колонка на месте
+      const height = fitBox(scroll);
+      if (height) scroll.style.maxHeight = `${height}px`;
+    });
     resizableColumns(table, "method-plan");
   }
 
