@@ -359,19 +359,59 @@ def apply(db: Session, organization_id: int, rows: list[Row]) -> ApplyResult:
 
 
 def save_form(db: Session, organization_id: int, rows: list[Row], created: dict[str, Article]) -> None:
-    """Форма управленческого отчёта — все строки файла по порядку; исправленные формулы и знак сохраняются."""
-    old = {r.code: r for r in db.scalars(select(ReportFormRow).where(ReportFormRow.organization_id == organization_id))
-           if r.code}
+    """Форма управленческого отчёта — все строки файла по порядку; исправленные формулы, знак и вид числа
+    сохраняются; свои показатели (добавленные в отчёте, 27.1) встают после своей строки."""
+    existing = list(db.scalars(select(ReportFormRow).where(ReportFormRow.organization_id == organization_id)
+                               .order_by(ReportFormRow.position)))
+    old = {r.code: r for r in existing if r.code and not r.added}
+    added = [r for r in existing if r.added]
+    for r in added:
+        db.expunge(r)
     db.execute(delete(ReportFormRow).where(ReportFormRow.organization_id == organization_id))
-    for position, r in enumerate(rows, start=1):
+    file_codes = {r.code for r in rows if r.code}
+    added = [r for r in added if not r.code or r.code not in file_codes]  # код занят строкой файла — своя строка уходит
+    codes = file_codes | {r.code for r in added if r.code}
+    after: dict[str | None, list[ReportFormRow]] = {}
+    for r in added:  # ключ: код строки, после которой стоит; "" — в начале формы; None — строки больше нет
+        key = "" if r.after_code is None else (r.after_code if r.after_code in codes and r.after_code != r.code else None)
+        after.setdefault(key, []).append(r)
+    ordered: list = []
+    placed: set[int] = set()
+
+    def place(item) -> None:
+        ordered.append(item)
+        if isinstance(item, ReportFormRow):
+            placed.add(item.id)
+        for x in after.get(item.code, []) if item.code else []:
+            if x.id not in placed:
+                place(x)
+
+    for x in after.get("", []):
+        place(x)
+    for r in rows:
+        place(r)
+    for x in [*after.get(None, []), *added]:  # строки, которой больше нет (или по кругу), — в конец
+        if x.id not in placed:
+            place(x)
+    for position, r in enumerate(ordered, start=1):
+        if isinstance(r, ReportFormRow):
+            db.add(ReportFormRow(
+                organization_id=organization_id, position=position, code=r.code, name=r.name, kind=r.kind,
+                formula=r.formula, invert=r.invert, note=r.note, value_format=r.value_format, cumulative=r.cumulative,
+                opening=r.opening, opening_from=r.opening_from, added=True, after_code=r.after_code))
+            continue
         kept = old.get(r.code)
+        same = kept is not None and kept.kind == r.kind
         article = created.get(r.code) if r.kind == "article" else None
         db.add(ReportFormRow(
             organization_id=organization_id, position=position, code=r.code, name=r.name, kind=r.kind,
             article_id=article.id if article else None, note=r.note,
-            formula=kept.formula if kept and kept.kind == r.kind else
+            formula=kept.formula if same else
             (DEFAULT_FORMULAS.get(r.code, "") if r.kind == "indicator" else ""),
             invert=kept.invert if kept else r.code in DEFAULT_INVERT,
+            value_format=kept.value_format if same else "money",
+            cumulative=kept.cumulative if same else False,
+            opening=kept.opening if same else 0, opening_from=kept.opening_from if same else None,
         ))
     db.flush()
 

@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Account, Article, Cfo, Employee, Operation, PlanItog, ReportFormRow, RoutineRule
 from app.services import reports
-from app.services.management_report import FormulaError, _sign, evaluate, parse_formula
+from app.services.management_report import OPERATORS, FormulaError, _sign, evaluate, parse_formula
 from app.services.payroll import salary_on
 from app.services.plan_methods import base_window
 from app.services import staff
@@ -650,7 +650,7 @@ def build(db: Session, f: ReportFilter, version_id: int, month: dt.date, today: 
             return None
         tokens = parse_formula(row.formula)
         for t in tokens:
-            if t not in "+-()" and t not in by_row_code:
+            if t not in OPERATORS and t not in by_row_code:
                 raise FormulaError(f"нет строки с кодом {t}")
         found = False
 

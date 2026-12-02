@@ -5,9 +5,10 @@
 Отбор проводок — тот же `ReportFilter.lines` (select_lines), что у ОПиУ и ДДС.
 """
 
+import datetime as dt
 import re
 from dataclasses import dataclass, replace
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
@@ -18,7 +19,10 @@ from app.services.articles import subtree_ids
 from app.services.reports import ZERO, ReportFilter
 
 INCOME_SECTIONS = ("revenue", "other_income")
-TOKEN = re.compile(r"\s*(?:(\d+(?:\.\d+)*)\.?|([()+\-]))")
+CENTS = Decimal("0.01")
+PERCENT_STEP = Decimal("0.0001")  # доля с точностью до сотой процента
+TOKEN = re.compile(r"\s*(?:(\d+(?:\.\d+)*)\.?|([()+\-*/]))")
+OPERATORS = "+-*/()"
 
 
 class FormulaError(ValueError):
@@ -26,63 +30,90 @@ class FormulaError(ValueError):
 
 
 def parse_formula(text: str) -> list[str]:
-    """Формула → токены: коды строк, «+», «-», скобки. Проверяет, что формула правильная."""
-    text = (text or "").replace("−", "-").strip()
+    """Формула → токены: коды строк, «+», «−», «×» («*»), «÷» («/»), скобки (27.1). Проверяет, что формула правильная."""
+    text = (text or "").replace("−", "-").replace("×", "*").replace("÷", "/").replace(":", "/").strip()
     tokens, pos = [], 0
     while pos < len(text):
         m = TOKEN.match(text, pos)
         if not m or m.end() == pos:
-            raise FormulaError(f"непонятный символ в формуле: «{text[pos:pos + 10]}»")
+            if not text[pos:].strip():
+                break
+            raise FormulaError(f"непонятный символ в формуле: «{text[pos:pos + 10].strip()}»")
         tokens.append(m.group(1) or m.group(2))
         pos = m.end()
-    # проверка порядка: значение, затем знак, затем значение…
-    depth, expect_value = 0, True
-    for t in tokens:
-        if t == "(":
-            if not expect_value:
-                raise FormulaError("перед скобкой нужен знак «+» или «−»")
-            depth += 1
-        elif t == ")":
-            if expect_value or depth == 0:
-                raise FormulaError("лишняя закрывающая скобка")
-            depth -= 1
-        elif t in "+-":
-            if expect_value and t == "+":
-                raise FormulaError("два знака подряд")
-            if not expect_value:
-                expect_value = True
-                continue
-        else:
-            if not expect_value:
-                raise FormulaError("между кодами нужен знак «+» или «−»")
-            expect_value = False
-            continue
-    if depth or (tokens and expect_value):
-        raise FormulaError("формула не закончена")
+    _Parser(tokens, lambda code: ZERO).run()  # проверка порядка знаков и скобок
     return tokens
 
 
+def formula_codes(tokens: list[str]) -> list[str]:
+    """Коды строк, на которые ссылается формула."""
+    return [t for t in tokens if t not in OPERATORS]
+
+
+class _Parser:
+    """Разбор с приоритетом: сначала скобки и унарный минус, потом «×» и «÷», потом «+» и «−».
+    Деление на ноль даёт ноль (как «ЕСЛИ(знаменатель = 0; 0; …)» в Excel)."""
+
+    def __init__(self, tokens: list[str], value_of):
+        self.tokens, self.value_of, self.pos = tokens, value_of, 0
+
+    def peek(self) -> str | None:
+        return self.tokens[self.pos] if self.pos < len(self.tokens) else None
+
+    def run(self) -> Decimal:
+        if not self.tokens:
+            return ZERO
+        value = self.expr()
+        if self.peek() == ")":
+            raise FormulaError("лишняя закрывающая скобка")
+        if self.peek() is not None:
+            raise FormulaError("между кодами нужен знак «+», «−», «×» или «÷»")
+        return value
+
+    def expr(self) -> Decimal:
+        value = self.term()
+        while self.peek() in ("+", "-"):
+            op = self.tokens[self.pos]
+            self.pos += 1
+            right = self.term()
+            value = value + right if op == "+" else value - right
+        return value
+
+    def term(self) -> Decimal:
+        value = self.unary()
+        while self.peek() in ("*", "/"):
+            op = self.tokens[self.pos]
+            self.pos += 1
+            right = self.unary()
+            if op == "*":
+                value = value * right
+            else:
+                value = ZERO if right == 0 else value / right
+        return value
+
+    def unary(self) -> Decimal:
+        t = self.peek()
+        if t == "-":
+            self.pos += 1
+            return -self.unary()
+        if t is None:
+            raise FormulaError("формула не закончена")
+        if t == "(":
+            self.pos += 1
+            value = self.expr()
+            if self.peek() != ")":
+                raise FormulaError("формула не закончена: не хватает закрывающей скобки")
+            self.pos += 1
+            return value
+        if t in OPERATORS:
+            raise FormulaError("два знака подряд" if t in "+*/" else "лишняя закрывающая скобка")
+        self.pos += 1
+        return Decimal(self.value_of(t))
+
+
 def evaluate(tokens: list[str], value_of) -> Decimal:
-    """Сумма с учётом знаков и скобок; value_of(код) — значение строки."""
-    stack: list[tuple[Decimal, int]] = []
-    total, sign = ZERO, 1
-    for t in tokens:
-        if t == "+":
-            continue
-        elif t == "-":
-            sign = -sign  # «a − −b» и «−(…)» тоже считаются
-        elif t == "(":
-            stack.append((total, sign))
-            total, sign = ZERO, 1
-        elif t == ")":
-            inner = total
-            total, sign = stack.pop()
-            total += sign * inner
-            sign = 1
-        else:
-            total += sign * value_of(t)
-            sign = 1
-    return total
+    """Значение формулы; value_of(код) — значение строки."""
+    return _Parser(tokens, value_of).run()
 
 
 @dataclass
@@ -132,13 +163,31 @@ def _sums(db: Session, f: ReportFilter, columns) -> tuple[dict, dict]:
     return collect(pl_lines, pl_lines.c.pl_item), collect(cash_lines, cash_lines.c.cash_flow_item)
 
 
-def build(db: Session, f: ReportFilter, plan_pl: ReportFilter | None, plan_cf: ReportFilter | None
-          ) -> tuple[list, list[FormRowResult]]:
-    """Строки формы с фактом (и планом, если заданы фильтры плана) по месяцам."""
+def _cumulative_start(row: ReportFormRow, f: ReportFilter) -> dt.date:
+    return row.opening_from or dt.date(f.date_from.year, 1, 1)
+
+
+def build(db: Session, f: ReportFilter, plan_pl: ReportFilter | None, plan_cf: ReportFilter | None,
+          cumulate: bool = True) -> tuple[list, list[FormRowResult]]:
+    """Строки формы с фактом (и планом, если заданы фильтры плана) по месяцам.
+    cumulate=False — накопительные строки без накопления (для месяцев до начала отчёта)."""
     form = list(db.scalars(select(ReportFormRow).where(ReportFormRow.organization_id == f.organization_id)
                            .order_by(ReportFormRow.position)))
     columns = reports.month_columns(f.date_from, f.date_to)
     keys = [c.key for c in columns]
+    month_keys = keys[:-1]
+    # накопительные строки (27.1): месяцы от начала накопления до начала отчёта — тем же отчётом без накопления
+    cumulative = {r.id: r for r in form if cumulate and r.cumulative and r.kind == "indicator"}
+    before: dict[int, Decimal] = {}
+    if cumulative:
+        earliest = min(_cumulative_start(r, f) for r in cumulative.values())
+        if earliest < f.date_from:
+            prefix_f = replace(f, date_from=earliest, date_to=f.date_from - dt.timedelta(days=1))
+            prefix_columns, prefix = build(db, prefix_f, None, None, cumulate=False)
+            for x in prefix:
+                if x.row.id in cumulative:
+                    start = f"{_cumulative_start(x.row, f):%Y-%m}"
+                    before[x.row.id] = sum((x.fact[c.key] for c in prefix_columns[:-1] if c.key >= start), ZERO)
     zero = lambda: {k: ZERO for k in keys}  # noqa: E731
     fact_pl, fact_cf = _sums(db, f, columns)
     plan_sums = (_sums(db, plan_pl, columns)[0] if plan_pl else {}, _sums(db, plan_cf, columns)[1] if plan_cf else {})
@@ -197,34 +246,45 @@ def build(db: Session, f: ReportFilter, plan_pl: ReportFilter | None, plan_cf: R
             by_article[row.article_id] = result
 
     # показатели: формулы по кодам (показатель может ссылаться на показатель ниже по форме)
-    done: set[str] = set()
+    done: set[int] = set()
 
     def compute(result: FormRowResult, trail: tuple[str, ...]) -> None:
         row = result.row
-        if row.code in done or row.kind != "indicator" or not row.formula:
+        if row.id in done or row.kind != "indicator" or not row.formula:
             return
         if row.code in trail:
             raise FormulaError("формула ссылается сама на себя: " + " → ".join((*trail, row.code)))
         tokens = parse_formula(row.formula)
         for t in tokens:
-            if t not in "+-()" and t not in by_code:
+            if t not in OPERATORS and t not in by_code:
                 raise FormulaError(f"нет строки с кодом {t}")
             if t in by_code:
                 compute(by_code[t], (*trail, row.code))
         sign = -1 if row.invert else 1
+        step = PERCENT_STEP if row.value_format == "percent" else CENTS
         for part in ("fact", "plan"):
             values = getattr(result, part)
             for k in keys:
-                values[k] = sign * evaluate(tokens, lambda code: getattr(by_code[code], part)[k])
-        done.add(row.code)
+                value = sign * evaluate(tokens, lambda code: getattr(by_code[code], part)[k])
+                values[k] = value.quantize(step, ROUND_HALF_UP)
+            if row.id in cumulative:  # накопительно: начальное значение + месяцы до отчёта + месяцы отчёта
+                start = f"{_cumulative_start(row, f):%Y-%m}"
+                running = row.opening + before.get(row.id, ZERO)  # план копится от факта прошлых месяцев
+                for k in month_keys:
+                    if k < start:
+                        values[k] = ZERO
+                        continue
+                    running += values[k]
+                    values[k] = running
+                values["total"] = values[month_keys[-1]] if month_keys else ZERO
+        done.add(row.id)
 
     for result in results:
         try:
             compute(result, ())
         except FormulaError as exc:
             result.error = str(exc)
-            if result.row.code:
-                done.add(result.row.code)
+            done.add(result.row.id)
     return columns, results
 
 

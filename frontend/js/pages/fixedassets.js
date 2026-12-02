@@ -206,7 +206,9 @@ export async function renderFixedAssets(view) {
       el("tbody", {}, ...rows));
   }
 
+  let deprToken = 0;  // запоздавший ответ (смена месяца, перезагрузка после действия) не рисует старый месяц
   async function renderDepreciation() {
+    const token = ++deprToken;
     if (!can("post")) {
       deprBox.replaceChildren();
       return;
@@ -223,6 +225,7 @@ export async function renderFixedAssets(view) {
       api.get(`/api/organizations/${org.id}/depreciation/preview?${q}`),
       api.get(`/api/organizations/${org.id}/depreciation-runs?year=${period.year}`),
     ]);
+    if (token !== deprToken) return;
     const total = sumMoney(preview.map((p) => p.amount));
     const deprButton = el("button", { type: "button", disabled: !preview.length, onclick: () => {
       if (confirm(`Начислить амортизацию за ${MONTHS[period.month - 1].toLowerCase()} ${period.year}: ${money(total)} ₽?`)) {
