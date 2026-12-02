@@ -734,6 +734,11 @@ class ManagementRowOut(BaseModel):
     drill: dict | None
     compare: dict[str, Decimal] | None = None  # факт для сравнения (режим «факт»)
     better: int = 1
+    value_format: str = "money"  # percent — доля (0,2534 = 25,34 %), 27.1
+    cumulative: bool = False
+    opening: Decimal = Decimal("0")
+    opening_from: dt.date | None = None
+    added: bool = False
 
 
 class ManagementOut(BaseModel):
@@ -766,6 +771,8 @@ def _management(db: Session, f: ReportFilter, mode: str, version_id: int | None,
             key=f"row:{r.row.id}", id=r.row.id, code=r.row.code, title=r.row.name, kind=r.row.kind, level=r.level,
             parent=r.parent, note=r.row.note, formula=r.row.formula, invert=r.row.invert, error=r.error,
             values=values if r.row.kind != "header" else {}, drill=r.drill, better=r.better,
+            value_format=r.row.value_format, cumulative=r.row.cumulative, opening=r.row.opening,
+            opening_from=r.row.opening_from, added=r.row.added,
         ))
     versions = {kind: dict(pf.plan_versions) for kind, pf in (("pl", plan_pl), ("cf", plan_cf)) if pf is not None}
     out = ManagementOut(form_loaded=bool(results), mode=mode, columns=[c.__dict__ for c in columns], rows=rows,
@@ -805,10 +812,12 @@ def get_management_xlsx(f: Filter, db: DbSession, mode: Literal["fact", "plan", 
         columns += extra_columns(c.title, bool(data.compare), data.revenue is not None)
     rows = []
     for r in data.rows:
-        values = [r.code, r.title]
+        percent = r.value_format == "percent"  # в файле — проценты числом: 25,34
+        values = [r.code, f"{r.title}, %" if percent else r.title]
         for c in data.columns:
-            values += [r.values.get(c.key, {}).get(part) for part, _ in parts]
-            if r.kind == "header":
+            cell = [r.values.get(c.key, {}).get(part) for part, _ in parts]
+            values += [(v * 100).quantize(Decimal("0.01")) if percent and v is not None else v for v in cell]
+            if r.kind == "header" or percent:
                 values += [None] * (2 * bool(data.compare) + (data.revenue is not None))
                 continue
             fact = r.values.get(c.key, {}).get("fact")

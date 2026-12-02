@@ -27,7 +27,7 @@ def test_formula_parser():
     for text, expected in (("1 - 2", 7), ("1 - (2 - 3)", 8), ("- 1 + 2", -7), ("1 − 2", 7),
                            ("1 - -2", 13)):
         assert evaluate(parse_formula(text), lambda c: values[c]) == expected, text
-    for bad in ("1 +", "1 2", "(1", "1 )", "1 * 2", "+ + 1"):
+    for bad in ("1 +", "1 2", "(1", "1 )", "1 *", "+ + 1"):
         try:
             parse_formula(bad)
         except FormulaError:

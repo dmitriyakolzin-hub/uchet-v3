@@ -1,7 +1,7 @@
 // Управленческий отчёт по форме организации: статьи и показатели в порядке загруженного справочника
 // (docs/TZ.md, раздел 19, «Детали 9.4»); факт, план или план и факт по месяцам.
 import { api } from "../api.js";
-import { money } from "../format.js";
+import { money, parseNumber } from "../format.js";
 import { el, instruction, makeTable, openForm, toast } from "../ui.js";
 import { tableNotes } from "../notes.js";
 import { openPlanCells } from "../plancells.js";
@@ -10,6 +10,11 @@ import { compareBar, extraHtml, nestRows, openDrill, planArticle, TREE_OPTIONS }
 
 const MODES = [["fact", "Факт"], ["plan", "План"], ["methods", "План по методам"], ["plan_fact", "План и факт"]];
 const PARTS = { fact: [["fact", "Факт"]], plan: [["plan", "План"]], plan_fact: [["plan", "План"], ["fact", "Факт"], ["dev", "Откл."]] };
+
+// доля → «25,3 %» (27.1)
+function percent(value) {
+  return `${(Number(value) * 100).toLocaleString("ru-RU", { minimumFractionDigits: 1, maximumFractionDigits: 2 })} %`;
+}
 
 function escape(text) {
   return String(text).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
@@ -29,7 +34,9 @@ export function managementReport({ box, ctx }) {
   // «План по методам» (шаг 23.2) — своя таблица на месяц
   const methodBox = el("div", { hidden: true });
   const methods = methodPlan({ box: methodBox, ctx });
-  box.replaceChildren(modeTabs, hint, warning, bar.node, tableBox, methodBox);
+  const addButton = el("button", { type: "button", class: "secondary", hidden: true, onclick: () => addRow(null) },
+    "+ Свой показатель");
+  box.replaceChildren(modeTabs, hint, warning, el("div", { class: "report-tools" }, addButton), bar.node, tableBox, methodBox);
   const params = () => ctx.filters.params({ mode, ...(mode === "fact" ? bar.params() : {}) });
   const canEdit = () => ctx.org().permissions.includes("edit_reference");
 
@@ -102,17 +109,83 @@ export function managementReport({ box, ctx }) {
     });
   });
 
-  function editRow(r) {
+  // свой показатель и правка строки (27.1): формула с «×» и «÷», проценты, накопительный итог
+  const FORMAT_OPTIONS = [["money", "Сумма"], ["percent", "Процент (формула даёт долю: 2.1 ÷ 1.0)"]];
+  const FORMULA_HINT = "Коды строк формы, «+», «−», «×» (*), «÷» (/) и скобки. Деление на ноль даёт ноль. Пусто — строка не рассчитывается.";
+
+  function indicatorFields(r) {
+    return [
+      { name: "formula", label: "Формула", placeholder: "например, 3.2 + 1.3 или 2.1 / 1.0", hint: FORMULA_HINT },
+      { name: "value_format", label: "Показывать как", type: "select", options: FORMAT_OPTIONS },
+      { name: "cumulative", label: "Накопительно (каждый месяц — сумма с начала накопления, как инвестиционный фонд)", type: "checkbox" },
+      { name: "opening", label: "Начальное значение накопления, ₽", placeholder: "0" },
+      { name: "opening_from", label: "Копить с месяца", type: "month",
+        hint: "Пусто — с января года, с которого начинается отчёт. Начальное значение — на начало этого месяца." },
+    ];
+  }
+
+  function indicatorBody(v) {
+    return {
+      formula: v.formula ?? "", invert: v.invert, value_format: v.value_format, cumulative: v.cumulative,
+      opening: parseNumber(v.opening) ?? "0", opening_from: v.opening_from ? `${v.opening_from}-01` : null,
+    };
+  }
+
+  function rowValues(r) {
+    return { name: r.title, code: r.code ?? "", formula: r.formula, invert: r.invert, value_format: r.value_format,
+      cumulative: r.cumulative, opening: Number(r.opening ?? 0) ? String(r.opening).replace(".", ",") : "",
+      opening_from: r.opening_from ? r.opening_from.slice(0, 7) : "" };
+  }
+
+  function addRow(after) {
+    const rows = data?.rows ?? [];
     openForm({
+      title: "Свой показатель",
+      fields: [
+        { name: "name", label: "Название", required: true, placeholder: "например, Фудкост общий" },
+        { name: "code", label: "Код", placeholder: "например, 7.1", hint: "Нужен, если на строку будут ссылаться другие формулы." },
+        { name: "after_id", label: "Поставить после строки", type: "select",
+          options: [["", "— в начало отчёта —"], ...rows.map((x) => [String(x.id), `${x.code ?? ""} ${x.title}`.trim()])] },
+        ...indicatorFields({}),
+        { name: "invert", label: "Обратный знак", type: "checkbox" },
+      ],
+      values: { after_id: after ? String(after.id) : "", value_format: "percent" },
+      onSubmit: async (v) => {
+        await api.post(`/api/organizations/${ctx.org().id}/report-form-rows`, {
+          ...indicatorBody(v), name: v.name, code: v.code || null, after_id: v.after_id ? Number(v.after_id) : null,
+        });
+        toast("Показатель добавлен");
+        await load();
+      },
+    });
+  }
+
+  function editRow(r) {
+    const indicator = r.kind === "indicator";
+    let dialog = null;
+    const extra = el("div", { class: "form-actions" },
+      el("button", { type: "button", class: "secondary", onclick: () => { dialog?.close(); addRow(r); } },
+        "+ Свой показатель после этой строки"),
+      ...(r.added ? [el("button", { type: "button", class: "danger", onclick: async () => {
+        if (!window.confirm(`Удалить показатель «${r.title}»?`)) return;
+        await api.delete(`/api/report-form-rows/${r.id}`);
+        dialog?.close();
+        toast("Показатель удалён");
+        await load();
+      } }, "Удалить показатель")] : []));
+    dialog = openForm({
       title: `${r.code ?? ""} ${r.title}`,
       fields: [
-        ...(r.kind === "indicator" ? [{ name: "formula", label: "Формула",
-          placeholder: "например, 3.2 + 1.3", hint: "Коды строк формы, «+», «−» и скобки. Пусто — строка не рассчитывается." }] : []),
+        ...(r.added ? [{ name: "name", label: "Название", required: true }, { name: "code", label: "Код" }] : []),
+        ...(indicator ? indicatorFields(r) : []),
         { name: "invert", label: "Обратный знак (показывать сумму с противоположным знаком)", type: "checkbox" },
       ],
-      values: { formula: r.formula, invert: r.invert },
+      values: rowValues(r),
+      extra,
       onSubmit: async (v) => {
-        await api.put(`/api/report-form-rows/${r.id}`, { formula: v.formula ?? "", invert: v.invert });
+        const body = indicator ? indicatorBody(v) : { formula: "", invert: v.invert };
+        if (r.added) Object.assign(body, { name: v.name, code: v.code || null });
+        await api.put(`/api/report-form-rows/${r.id}`, body);
         toast("Сохранено");
         await load();
       },
@@ -123,6 +196,7 @@ export function managementReport({ box, ctx }) {
     const byMethods = mode === "methods";
     methodBox.hidden = !byMethods;
     hint.hidden = warning.hidden = tableBox.hidden = byMethods;
+    addButton.hidden = true;
     if (byMethods) {
       bar.node.hidden = true;
       await methods.load();
@@ -138,10 +212,12 @@ export function managementReport({ box, ctx }) {
       return;
     }
     hint.hidden = false;
+    addButton.hidden = !canEdit();
     warning.textContent = "";
     hintText.textContent = "Строки — в порядке загруженного справочника. Статьи: ОПиУ — по начислению, статьи только ДДС — по деньгам; "
       + "доходы, расходы, поступления и выплаты — положительными числами. Показатели считаются по формулам"
-      + (canEdit() ? " (щёлкните по названию строки, чтобы поправить формулу или знак)" : "")
+      + (canEdit() ? " (щёлкните по названию строки, чтобы поправить формулу, знак, проценты или накопление; «+ Свой показатель» — "
+        + "добавить строку, например фудкост = 2.1 ÷ 1.0 в процентах)" : "")
       + ". Щёлкните по сумме факта статьи — откроются проводки, по плану (или «·») — плановые операции."
       + (data.compare ? ` Синим — сравнение ${data.compare_title}: зелёный процент — лучше, красный — хуже.` : "")
       + (data.revenue ? ` «Косты» — доля к строке «${data.revenue_title || "выручка не найдена в форме"}».` : "");
@@ -149,10 +225,10 @@ export function managementReport({ box, ctx }) {
     const cellText = (c) => {
       const v = c.getValue();
       const r = c.getRow().getData();
-      const text = v === null || v === undefined || Number(v) === 0 ? "" : money(v);
+      const text = v === null || v === undefined || Number(v) === 0 ? "" : r.value_format === "percent" ? percent(v) : money(v);
       if (r.drill && c.getField().endsWith("|plan") && planArticle(r.drill)) return `<span class="drill">${text || "·"}</span>`;
       const main = text && r.drill && c.getField().endsWith("|fact") ? `<span class="drill">${text}</span>` : text;
-      if (mode !== "fact" || r.kind === "header") return main;
+      if (mode !== "fact" || r.kind === "header" || r.value_format === "percent") return main;
       const colKey = c.getField().split("|")[0];
       return main + extraHtml(v, r.compare?.[colKey], r.better, data.revenue?.[colKey]);
     };
@@ -165,7 +241,9 @@ export function managementReport({ box, ctx }) {
           const code = r.code ? `<span class="muted">${escape(r.code)}</span> ` : "";
           const error = r.error ? ` <span class="over-budget" title="${escape(r.error)}">⚠ ${escape(r.error)}</span>` : "";
           const formula = r.kind === "indicator" && r.formula ? ` <span class="muted small">= ${escape(r.formula)}</span>` : "";
-          return `<span style="padding-left:${r._indent}px">${code}${escape(r.title)}${formula}${error}</span>`;
+          const marks = [r.value_format === "percent" ? "%" : "", r.cumulative ? "накопительно" : ""].filter(Boolean);
+          const mark = marks.length ? ` <span class="muted small">(${marks.join(", ")})</span>` : "";
+          return `<span style="padding-left:${r._indent}px">${code}${escape(r.title)}${mark}${formula}${error}</span>`;
         } },
       ...data.columns.map((c) => (parts.length === 1
         ? sub(c, parts[0][0], c.key === "total" ? "Итого" : c.title)

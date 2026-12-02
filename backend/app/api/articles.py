@@ -1,6 +1,9 @@
 """Статьи ДДС и ОПиУ организации деревом (docs/TZ.md, раздел 8 и раздел 19, «Детали 9.1»).
 Смотрят все с доступом к организации, правят финансовый директор и администратор (право «справочники»)."""
 
+import datetime as dt
+import re
+from decimal import Decimal
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, status
@@ -143,9 +146,25 @@ def set_plan_method(article_id: int, body: PlanMethodIn, user: CurrentUser, db: 
 # --- Форма управленческого отчёта: формула и знак строки (docs/TZ.md, раздел 19, «Детали 9.4») ---
 
 
+FORM_CODE = re.compile(r"^\d+(?:\.\d+)*$")
+
+
 class FormRowIn(BaseModel):
+    """Правка строки формы; поля, которых нет в запросе, не меняются (вид числа, накопление — 27.1)."""
     formula: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ""
     invert: bool = False
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)] | None = None
+    code: Annotated[str, StringConstraints(strip_whitespace=True, max_length=30)] | None = None
+    value_format: Literal["money", "percent"] | None = None
+    cumulative: bool | None = None
+    opening: Decimal | None = None
+    opening_from: dt.date | None = None
+
+
+class FormRowNew(FormRowIn):
+    """Свой показатель (27.1): встаёт после строки after_id (пусто — в начало формы)."""
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
+    after_id: int | None = None
 
 
 class FormRowOut(BaseModel):
@@ -155,19 +174,20 @@ class FormRowOut(BaseModel):
     kind: str
     formula: str
     invert: bool
+    value_format: str = "money"
+    cumulative: bool = False
+    opening: Decimal = Decimal("0")
+    opening_from: dt.date | None = None
+    added: bool = False
 
 
-@router.get("/organizations/{organization_id}/report-form-rows", response_model=list[FormRowOut])
-def list_form_rows(organization_id: int, user: CurrentUser, db: DbSession):
-    """Строки управленческой формы — для выбора базового показателя норматива (23.1)."""
-    get_organization_for(db, user, organization_id, Perm.VIEW)
-    rows = db.scalars(select(ReportFormRow).where(ReportFormRow.organization_id == organization_id)
-                      .order_by(ReportFormRow.position))
-    return [FormRowOut(id=r.id, code=r.code, name=r.name, kind=r.kind, formula=r.formula, invert=r.invert) for r in rows]
+def _form_out(r: ReportFormRow) -> FormRowOut:
+    return FormRowOut(id=r.id, code=r.code, name=r.name, kind=r.kind, formula=r.formula, invert=r.invert,
+                      value_format=r.value_format, cumulative=r.cumulative, opening=r.opening,
+                      opening_from=r.opening_from, added=r.added)
 
 
-@router.put("/report-form-rows/{row_id}", response_model=FormRowOut)
-def update_form_row(row_id: int, body: FormRowIn, user: CurrentUser, db: DbSession):
+def _form_row(db: Session, user: User, row_id: int) -> ReportFormRow:
     row = db.get(ReportFormRow, row_id)
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Строка формы не найдена")
@@ -177,13 +197,99 @@ def update_form_row(row_id: int, body: FormRowIn, user: CurrentUser, db: DbSessi
         if exc.status_code == status.HTTP_404_NOT_FOUND:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Строка формы не найдена") from None
         raise
+    return row
+
+
+def _apply_form(db: Session, row: ReportFormRow, body: FormRowIn) -> None:
+    fields = body.model_fields_set
+    unprocessable = status.HTTP_422_UNPROCESSABLE_CONTENT
     if body.formula:
         if row.kind != "indicator":
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Формула бывает только у показателя")
+            raise HTTPException(unprocessable, detail="Формула бывает только у показателя")
         try:
             parse_formula(body.formula)
         except FormulaError as exc:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"Формула: {exc}") from None
+            raise HTTPException(unprocessable, detail=f"Формула: {exc}") from None
     row.formula, row.invert = body.formula, body.invert
+    if row.added:  # название и код меняются только у своих показателей — у строк файла они из справочника
+        if "name" in fields and body.name:
+            row.name = body.name
+        if "code" in fields:
+            code = (body.code or "").rstrip(".") or None
+            if code and not FORM_CODE.match(code):
+                raise HTTPException(unprocessable, detail="Код — цифры через точку, например 7.1")
+            if code and db.scalar(select(ReportFormRow.id).where(
+                    ReportFormRow.organization_id == row.organization_id, ReportFormRow.code == code,
+                    ReportFormRow.id != row.id)):
+                raise HTTPException(unprocessable, detail=f"Код {code} уже есть в форме")
+            row.code = code
+    for name in ("value_format", "cumulative"):
+        if name in fields and getattr(body, name) is not None:
+            if row.kind != "indicator" and getattr(body, name) not in ("money", False):
+                raise HTTPException(unprocessable, detail="Проценты и накопительный итог бывают только у показателя")
+            setattr(row, name, getattr(body, name))
+    if "opening" in fields:
+        row.opening = (body.opening or Decimal("0")).quantize(Decimal("0.01"))
+    if "opening_from" in fields:
+        row.opening_from = body.opening_from.replace(day=1) if body.opening_from else None
+    if row.cumulative and row.value_format == "percent":
+        raise HTTPException(unprocessable, detail="Накопительный итог считается только для сумм, не для процентов")
+
+
+@router.get("/organizations/{organization_id}/report-form-rows", response_model=list[FormRowOut])
+def list_form_rows(organization_id: int, user: CurrentUser, db: DbSession):
+    """Строки управленческой формы — для выбора базового показателя норматива (23.1)."""
+    get_organization_for(db, user, organization_id, Perm.VIEW)
+    rows = db.scalars(select(ReportFormRow).where(ReportFormRow.organization_id == organization_id)
+                      .order_by(ReportFormRow.position))
+    return [_form_out(r) for r in rows]
+
+
+@router.put("/report-form-rows/{row_id}", response_model=FormRowOut)
+def update_form_row(row_id: int, body: FormRowIn, user: CurrentUser, db: DbSession):
+    row = _form_row(db, user, row_id)
+    _apply_form(db, row, body)
     db.commit()
-    return FormRowOut(id=row.id, code=row.code, name=row.name, kind=row.kind, formula=row.formula, invert=row.invert)
+    return _form_out(row)
+
+
+@router.post("/organizations/{organization_id}/report-form-rows", response_model=FormRowOut,
+             status_code=status.HTTP_201_CREATED)
+def add_form_row(organization_id: int, body: FormRowNew, user: CurrentUser, db: DbSession):
+    """Свой показатель в форме (27.1): доля к выручке, накопительный фонд и т. п. Повторная загрузка
+    справочника его не удаляет."""
+    get_organization_for(db, user, organization_id, Perm.EDIT_REFERENCE)
+    rows = list(db.scalars(select(ReportFormRow).where(ReportFormRow.organization_id == organization_id)
+                           .order_by(ReportFormRow.position).with_for_update()))
+    if not rows:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            detail="Форма отчёта не загружена: сначала загрузите справочник статей")
+    after = None
+    if body.after_id is not None:
+        after = next((r for r in rows if r.id == body.after_id), None)
+        if after is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Строка формы не найдена")
+    position = after.position + 1 if after else 1
+    for r in rows:
+        if r.position >= position:
+            r.position += 1
+    row = ReportFormRow(organization_id=organization_id, position=position, name=body.name, kind="indicator",
+                        added=True, after_code=after.code if after else None)
+    db.add(row)
+    db.flush()
+    _apply_form(db, row, body)
+    if after is not None and after.code is None:  # строка без кода (заголовок) — при перезагрузке ищем выше
+        up = next((r for r in reversed(rows) if r.position < after.position and r.code), None)
+        row.after_code = up.code if up else None
+    db.commit()
+    return _form_out(row)
+
+
+@router.delete("/report-form-rows/{row_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_form_row(row_id: int, user: CurrentUser, db: DbSession):
+    row = _form_row(db, user, row_id)
+    if not row.added:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            detail="Удалить можно только свой показатель; строки справочника меняются загрузкой файла")
+    db.delete(row)
+    db.commit()
