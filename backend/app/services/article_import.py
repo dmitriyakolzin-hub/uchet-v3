@@ -397,6 +397,7 @@ def save_form(db: Session, organization_id: int, rows: list[Row], created: dict[
         if isinstance(r, ReportFormRow):
             db.add(ReportFormRow(
                 organization_id=organization_id, position=position, code=r.code, name=r.name, kind=r.kind,
+                article_id=r.article_id,
                 formula=r.formula, invert=r.invert, note=r.note, value_format=r.value_format, cumulative=r.cumulative,
                 opening=r.opening, opening_from=r.opening_from, added=True, after_code=r.after_code))
             continue

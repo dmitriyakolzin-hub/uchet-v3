@@ -92,3 +92,30 @@ def test_percent_and_cumulative_rows(client, env):
     new_id = data["by_code"]["7.1"]["id"]
     assert client.delete(f"/api/report-form-rows/{new_id}", headers=env["h"]).status_code == 204
     assert "7.1" not in report(client, env)["by_code"]
+
+
+def test_article_row_added(client, env):
+    """Подстатья, которой нет в загруженном файле, добавляется строкой отчёта (27.2) и вкладывается в статью."""
+    load(client, env, preview(client, env, xlsx(FORM)))
+    arts = {a["code"]: a for a in client.get(f"{env['o']}/articles", headers=env["h"]).json() if a["code"]}
+    rent = arts["2.3.1."]
+    resp = client.post(f"{env['o']}/articles", headers=env["h"], json={
+        "name": "Коммунальные", "code": "2.3.2.", "parent_id": arts["2.3."]["id"], "is_pl": True,
+        "pl_section": rent["pl_section"]})
+    assert resp.status_code == 201, resp.text
+    new = resp.json()
+    office, sale = env["office"]["id"], {"counterparty": env["cp"]["id"], "contract": env["contract"]["id"]}
+    post_on(client, env, "2026-03-10", money_line(env, "26", "60.01", "7000", {"cfo": office, "pl_item": new["id"]}, sale))
+    rows = report(client, env)["by_code"]
+    url = f"{env['o']}/report-form-rows"
+    assert client.post(url, headers=env["h"], json={"article_id": rent["id"]}).status_code == 422  # уже в форме
+    resp = client.post(url, headers=env["h"], json={"article_id": new["id"], "after_id": rows["2.3.1"]["id"]})
+    assert resp.status_code == 201, resp.text
+    row = report(client, env)["by_code"]["2.3.2"]
+    assert row["kind"] == "article" and row["title"] == "Коммунальные" and row["added"] is True
+    assert row["parent"] == rows["2.3"]["key"] and row["values"]["total"]["fact"] == "7000.00"
+    # повторная загрузка файла строку сохраняет; убрать её можно
+    load(client, env, preview(client, env, xlsx(FORM)))
+    row = report(client, env)["by_code"]["2.3.2"]
+    assert row["values"]["total"]["fact"] == "7000.00"
+    assert client.delete(f"/api/report-form-rows/{row['id']}", headers=env["h"]).status_code == 204
