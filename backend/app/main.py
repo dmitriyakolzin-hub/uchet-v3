@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api import (
+    allocations,
     accounts,
     articles,
     asset_disposal,
@@ -78,6 +79,7 @@ def create_app() -> FastAPI:
     app.include_router(payroll.router)
     app.include_router(fixed_assets.router)
     app.include_router(closing.router)
+    app.include_router(allocations.router)
     app.include_router(payment_requests.router)
     app.include_router(calendar.router)
     app.include_router(notes.router)

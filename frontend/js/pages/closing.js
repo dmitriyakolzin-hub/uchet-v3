@@ -4,6 +4,7 @@ import { date as ruDate, money } from "../format.js";
 import { openOperation } from "../opform.js";
 import { el, instruction, openForm, toast } from "../ui.js";
 import { loadReferences } from "./journal.js";
+import { allocationsBlock } from "../allocations.js";
 
 const ORG_KEY = "uchet3_org";
 const MONTHS = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь",
@@ -44,6 +45,7 @@ export async function renderClosing(view) {
   const status = el("p", { class: "closing-status" });
   const monthBox = el("div", { class: "filters" });
   const routinesBox = el("div");
+  const allocationsBox = el("div");
   const resultBox = el("div");
   const checksBox = el("div");
   const rulesBox = el("div");
@@ -51,10 +53,10 @@ export async function renderClosing(view) {
 
   view.replaceChildren(
     el("div", { class: "page-head" }, el("h1", {}, "Закрытие периода"), el("label", { class: "inline" }, "Организация ", orgSelect)),
-    instruction("Месяц закрывается по порядку: выполните регламентные операции, начислите амортизацию и зарплату, "
+    instruction("Месяц закрывается по порядку: выполните регламентные операции и распределения, начислите амортизацию и зарплату, "
       + "проведите черновики, определите финансовый результат — затем «Закрыть месяц». Операции закрытого периода нельзя создать, изменить, провести или удалить "
       + "ни из одного раздела. Открыть можно последний закрытый месяц."),
-    status, monthBox, routinesBox, resultBox, checksBox, rulesBox, logBox,
+    status, monthBox, routinesBox, allocationsBox, resultBox, checksBox, rulesBox, logBox,
   );
 
   async function act(promise, message) {
@@ -74,6 +76,8 @@ export async function renderClosing(view) {
     const [op, ref] = await Promise.all([api.get(`/api/operations/${id}`), loadReferences(org.id)]);
     openOperation({ ref, org, op, perms: org.permissions, onChanged: () => load() });
   }
+
+  const allocations = allocationsBlock({ box: allocationsBox, getOrg: () => org, getPeriod: () => period, act, showOperation });
 
   function renderMonth() {
     const monthSelect = el("select", { class: "inline-select", "aria-label": "Месяц" },
@@ -255,6 +259,7 @@ export async function renderClosing(view) {
       ? el("strong", {}, `Период закрыт по ${ruDate(data.closed_through)}`)
       : el("strong", {}, "Период не закрыт"));
     renderRuns(runs);
+    allocations.load().catch((err) => toast(err.message, "error"));
     renderResult(data);
     renderChecks(data);
     renderRules(rules);
