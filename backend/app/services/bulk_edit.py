@@ -105,7 +105,8 @@ def validate(db: Session, organization_id: int, changes: list[Change]) -> None:
 def _apply(db: Session, op: Operation, changes: list[Change], names: _Names) -> list[str]:
     """Изменить операцию; вернуть описание изменений (пусто — ничего не поменялось)."""
     details: list[str] = []
-    for c in changes:
+    # сначала счета: аналитика ставится уже на новый счёт (26 → 60.01, затем контрагент)
+    for c in sorted(changes, key=lambda x: x.field != "account"):
         if c.field == "article":
             if op.article_id != c.new:
                 details.append(f"Статья операции: {names('article', op.article_id)} → {names('article', c.new)}")
@@ -139,6 +140,15 @@ def _apply(db: Session, op: Operation, changes: list[Change], names: _Names) -> 
                         setattr(p, column, c.new)
                         details.append(f"Проводка {p.line_no}, счёт {SIDES[side]}а: "
                                        f"{names('account', c.old)} → {names('account', c.new)}")
+                        # аналитика, которой на новом счёте нет, убирается (26 → 60.01: ЦФО и статья ОПиУ)
+                        kept = _analytic_kinds(db, c.new)
+                        for kind in ANALYTIC_COLUMNS:
+                            analytic = analytic_column(side, kind)
+                            if kind not in kept and getattr(p, analytic) is not None:
+                                title = ANALYTIC_TITLES[AnalyticKind(kind)]
+                                details.append(f"Проводка {p.line_no}, {title} ({SIDES[side]}): "
+                                               f"{names(kind, getattr(p, analytic))} → — (на счёте {names('account', c.new)} не ведётся)")
+                                setattr(p, analytic, None)
         else:
             for p in op.postings:
                 for side in _sides(c):
