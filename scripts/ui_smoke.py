@@ -1491,6 +1491,33 @@ with sync_playwright() as p:
     page.locator("select[aria-label='Месяц']").select_option(label=MONTH_NAMES[TODAY.month - 1])
     expect(page.locator("li.check-fail", has_text="Нет черновиков")).to_be_visible()
     expect(page.locator("li.check-fail", has_text="Финансовый результат определён")).to_be_visible()  # зарплата на 44
+    # распределения (27.3): правило «процент от ФОТ», раскладка, распределить и отменить
+    def pick(select, text):
+        value = select.evaluate("(s, t) => [...s.options].find((o) => o.text.includes(t))?.value", text)
+        assert value, text
+        select.select_option(value)
+    page.click("button:has-text('+ Правило')")
+    d = page.locator("dialog[open]", has_text="Новое правило распределения")
+    d.locator("[name=name]").fill("Фонд отпускных")
+    d.locator("[name=method]").select_option("percent")
+    d.locator("[name=percent]").fill("10")
+    pick(d.locator("[name=base1]"), "Оплата труда")
+    pick(d.locator("[name=article_id]"), "Страховые взносы")
+    d.locator("[name=credit_account_id]").evaluate(
+        "s => { s.value = [...s.options].find((o) => o.text.startsWith('69 ')).value; }")
+    d.locator("button[type=submit]").click()
+    expect(d).to_have_count(0)
+    alloc = page.locator("tr", has_text="Фонд отпускных").first
+    expect(alloc).to_contain_text("нет")
+    alloc.locator("button", has_text="Распределить…").click()
+    d = page.locator("dialog[open]", has_text="Фонд отпускных")
+    expect(d.locator("table tbody tr").first).to_be_visible()
+    d.locator("button[type=submit]").click()
+    expect(page.locator(".toast")).to_contain_text("Распределено")
+    page.once("dialog", lambda dlg: dlg.accept())
+    alloc.locator("button", has_text="Отменить").click()
+    expect(page.locator(".toast")).to_contain_text("Распределение отменено")
+    expect(alloc).to_contain_text("нет")
     page.click("button:has-text('Определить финансовый результат')")
     expect(page.locator("tr", has_text="Закрытие 26, 44, 90, 91 на 99")).to_be_visible()
     expect(page.locator("li.check-ok", has_text="Финансовый результат определён")).to_be_visible()

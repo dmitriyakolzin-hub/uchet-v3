@@ -1,6 +1,7 @@
 """Закрытие периода и регламентные операции (docs/TZ.md, раздел 14, «Детали 4.5»)."""
 
 from datetime import date, datetime
+from decimal import Decimal
 
 from sqlalchemy import (
     BigInteger,
@@ -10,6 +11,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Identity,
+    Numeric,
     SmallInteger,
     String,
     UniqueConstraint,
@@ -90,6 +92,47 @@ class ResultClosing(Base):
     year: Mapped[int] = mapped_column(SmallInteger)
     month: Mapped[int] = mapped_column(SmallInteger)
     kind: Mapped[str] = mapped_column(String(10))
+    operation_id: Mapped[int] = mapped_column(ForeignKey("operations.id", ondelete="CASCADE"))
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AllocationRule(OrgScoped, Base):
+    """Правило распределения (docs/TZ.md, раздел 35, «Детали 27.3»): сумма за месяц (share) или процент от базы
+    (percent) раскладывается по ЦФО пропорционально базе — обороту по статьям ОПиУ (например, ФОТ или выручка)."""
+
+    __tablename__ = "allocation_rules"
+    __table_args__ = (
+        CheckConstraint("method IN ('share', 'percent')", name="method"),
+        CheckConstraint("method = 'share' OR percent IS NOT NULL", name="percent"),
+    )
+
+    name: Mapped[str] = mapped_column(String(255))
+    method: Mapped[str] = mapped_column(String(10))
+    percent: Mapped[Decimal | None] = mapped_column(Numeric(9, 4))
+    base_article_ids: Mapped[list] = mapped_column(JSONB)  # статьи ОПиУ базы (с подстатьями)
+    article_id: Mapped[int] = mapped_column(ForeignKey("articles.id", ondelete="RESTRICT"))  # статья проводки
+    debit_account_id: Mapped[int | None] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))  # None — как у базы
+    credit_account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
+    credit_counterparty_id: Mapped[int | None] = mapped_column(ForeignKey("counterparties.id", ondelete="RESTRICT"))
+
+
+class AllocationRun(Base):
+    """Распределение за месяц по юрлицу: одна проведённая операция; удаление операции удаляет отметку."""
+
+    __tablename__ = "allocation_runs"
+    __table_args__ = (
+        UniqueConstraint("rule_id", "legal_entity_id", "year", "month", "part", name="uq_allocation_runs_rule_entity_month"),
+        CheckConstraint("month BETWEEN 1 AND 12", name="month"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    rule_id: Mapped[int] = mapped_column(ForeignKey("allocation_rules.id", ondelete="CASCADE"), index=True)
+    legal_entity_id: Mapped[int] = mapped_column(ForeignKey("legal_entities.id", ondelete="RESTRICT"))
+    year: Mapped[int] = mapped_column(SmallInteger)
+    month: Mapped[int] = mapped_column(SmallInteger)
+    part: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")  # в операции не больше 100 проводок
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 2))
     operation_id: Mapped[int] = mapped_column(ForeignKey("operations.id", ondelete="CASCADE"))
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
