@@ -482,3 +482,7 @@ table.anomalies .num { text-align: right; white-space: nowrap; }
 table.anomalies .anomaly-open { white-space: nowrap; }
 table.anomalies .anomaly-open button + button { margin-left: 0.5rem; }
 @media (max-width: 520px) { .dash-grid { grid-template-columns: 1fr; } }
+
+/* Отчёты: страница прокручивается, шапка таблицы остаётся вверху окна */
+.tabulator.sticky-head { overflow: visible; }
+.tabulator.sticky-head .tabulator-header { position: sticky; top: 0; z-index: 20; }

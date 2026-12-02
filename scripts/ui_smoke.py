@@ -910,12 +910,14 @@ with sync_playwright() as p:
     expect(page.locator(".toast")).to_contain_text("с планом не тронуто")
     rent = page.locator(".tabulator-row", has_text="Аренда").first
     expect(rent.locator(".tabulator-cell[tabulator-field='2027-01']")).to_have_text("1 500,50")
-    expect(rent.locator(".tabulator-cell[tabulator-field='2027-02']")).to_have_text("1 500,50")  # среднее — по плану января
+    # среднее по плану января (и факту прошедших месяцев окна — их число зависит от сегодняшней даты): ячейка заполнена
+    expect(rent.locator(".tabulator-cell[tabulator-field='2027-02']")).to_have_text(re.compile(r"\d"))
     # шаг 12.5: утвердить ЦФО — правка администратора попадает в историю; затем снять утверждение
     page.locator(".submit-box button", has_text="Утвердить ЦФО с подчинёнными").click()
     expect(page.locator(".submit-box .badge.approved")).to_contain_text("Утверждён")
     expect(page.locator("p.muted", has_text="каждое изменение записывается")).to_be_visible()
     rent = page.locator(".tabulator-row", has_text="Аренда").first
+    before = rent.locator(".tabulator-cell[tabulator-field='2027-02']").inner_text().strip()  # среднее — зависит от даты
     rent.locator(".tabulator-cell[tabulator-field='2027-02']").click()
     page.keyboard.type("2 000")
     with page.expect_response(lambda r: r.url.endswith("/cells") and r.request.method == "PUT"):  # дождаться записи
@@ -923,7 +925,7 @@ with sync_playwright() as p:
     expect(rent.locator(".tabulator-cell[tabulator-field='2027-02']")).to_have_text("2 000,00")
     page.click("button:has-text('История изменений')")
     d = page.locator("dialog[open]", has_text="История изменений плана")
-    expect(d.locator("tbody tr").first).to_contain_text("1 500,50")
+    expect(d.locator("tbody tr").first).to_contain_text(before)
     expect(d.locator("tbody tr").first).to_contain_text("2 000,00")
     d.locator("button", has_text="Закрыть").click()
     page.locator(".submit-box button", has_text="Снять утверждение").click()
@@ -1174,6 +1176,7 @@ with sync_playwright() as p:
     expect(page.locator(".toast")).to_have_text("Введено в эксплуатацию")
     expect(row).to_contain_text("3 333,33")  # в месяц
     expect(row.locator("button", has_text="Отменить ввод")).to_be_visible()
+    page.locator("select[aria-label='Год']").select_option(str(NEXT_MONTH.year))
     page.locator("select[aria-label='Месяц']").select_option(label=NEXT_MONTH_NAME)
     expect(page.locator("tr", has_text="Ноутбук (ОС-1)")).to_contain_text("3 333,33")
     page.once("dialog", lambda dlg: dlg.accept())
@@ -1475,7 +1478,8 @@ with sync_playwright() as p:
     page.locator("button.danger", has_text="Отменить").first.click()
     expect(page.locator("text=За этот месяц финансовый результат ещё не определяли.")).to_be_visible()
     expect(page.locator("button:has-text('Закрыть месяц')")).to_be_disabled()
-    # следующий месяц: регламентная операция ждёт выполнения
+    # следующий месяц: регламентная операция ждёт выполнения (в декабре — январь следующего года)
+    page.locator("select[aria-label='Год']").select_option(str(NEXT_MONTH.year))
     page.locator("select[aria-label='Месяц']").select_option(label=NEXT_MONTH_NAME)
     expect(page.locator("tr", has_text="Оплата аренды").first).to_contain_text("не выполнена")
     page.screenshot(path=f"{OUT}/34_closing.png", full_page=True)

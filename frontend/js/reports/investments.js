@@ -26,6 +26,7 @@ export function investmentsReport({ box, ctx }) {
     formatter: drill ? (c) => (c.getRow().getData().project_id ? moneyCell(c) : plain(c)) : plain,
   });
   const table = makeTable(tableBox, {
+    fitWindow: true,
     index: "key",
     columnDefaults: { headerWordWrap: true },
     columns: [

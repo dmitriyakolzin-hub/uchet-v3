@@ -126,14 +126,24 @@ export function editButton(onClick, allowed = () => true) {
 // Таблица Tabulator (подключён обычным скриптом из frontend/vendor/tabulator).
 // table.ready — промис, который выполняется, когда таблица построена и в неё можно загружать данные.
 export function makeTable(container, options) {
+  const { fitWindow, ...rest } = options;
   const table = new window.Tabulator(container, {
     layout: "fitColumns",
     placeholder: "Нет данных",
     height: "auto",
-    ...options,
+    ...rest,
   });
   table.ready = new Promise((resolve) => table.on("tableBuilt", resolve));
+  // отчёты: прокручивается страница, шапка таблицы прилипает к верху окна (.sticky-head в app.css)
+  if (fitWindow) table.element.classList.add("sticky-head");
   return table;
+}
+
+/** Сколько места до низа окна у элемента (при странице, прокрученной в начало). */
+export function fitBox(element, { min = 320, gap = 16 } = {}) {
+  if (!element.isConnected || !element.offsetParent) return null;
+  const top = element.getBoundingClientRect().top + window.scrollY;
+  return Math.max(min, Math.floor(window.innerHeight - top - gap));
 }
 
 /** Значение null для пустой строки — для необязательных полей вроде КПП. */

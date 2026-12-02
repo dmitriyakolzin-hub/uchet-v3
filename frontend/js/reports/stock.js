@@ -48,6 +48,7 @@ export function stockReport({ box, ctx }) {
     ],
   });
   const table = makeTable(tableBox, {
+    fitWindow: true,
     dataTree: true, dataTreeStartExpanded: true, dataTreeChildIndent: 18, index: "key",
     columnDefaults: { headerWordWrap: true },
     columns: [

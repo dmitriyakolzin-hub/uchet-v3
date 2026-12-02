@@ -39,7 +39,7 @@ export function managementReport({ box, ctx }) {
     dataTreeStartExpanded: true,
     columns: [{ title: "Строка", field: "title" }],
     columnDefaults: { headerWordWrap: true, resizable: true },
-    maxHeight: "calc(100vh - 240px)",  // шапка остаётся на месте при прокрутке строк (шаг 24.1)
+    fitWindow: true,  // таблица до низа окна: шапка на месте, строки прокручиваются
     rowFormatter: (row) => {
       const r = row.getData();
       row.getElement().classList.toggle("row-total", r.kind === "header");
