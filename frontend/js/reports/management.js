@@ -36,7 +36,10 @@ export function managementReport({ box, ctx }) {
   const methods = methodPlan({ box: methodBox, ctx });
   const addButton = el("button", { type: "button", class: "secondary", hidden: true, onclick: () => addRow(null) },
     "+ Свой показатель");
-  box.replaceChildren(modeTabs, hint, warning, el("div", { class: "report-tools" }, addButton), bar.node, tableBox, methodBox);
+  const addArticleButton = el("button", { type: "button", class: "secondary", hidden: true, onclick: () => addArticleRow(null) },
+    "+ Статья в отчёт");
+  box.replaceChildren(modeTabs, hint, warning, el("div", { class: "report-tools" }, addButton, " ", addArticleButton),
+    bar.node, tableBox, methodBox);
   const params = () => ctx.filters.params({ mode, ...(mode === "fact" ? bar.params() : {}) });
   const canEdit = () => ctx.org().permissions.includes("edit_reference");
 
@@ -160,6 +163,53 @@ export function managementReport({ box, ctx }) {
     });
   }
 
+  // статья справочника строкой отчёта (27.2): например, новые подстатьи ФОТ, которых нет в загруженном файле
+  async function addArticleRow(after) {
+    const rows = data?.rows ?? [];
+    const inForm = new Set(rows.filter((x) => x.kind === "article").map((x) => x.drill?.a_tree?.[0]?.split(":")[1]).filter(Boolean));
+    const articles = await api.get(`/api/organizations/${ctx.org().id}/articles`);
+    const options = articles.filter((a) => a.is_active !== false && !inForm.has(String(a.id)))
+      .sort((a, b) => String(a.code ?? "").localeCompare(String(b.code ?? ""), "ru", { numeric: true }))
+      .map((a) => [String(a.id), `${a.code ?? ""} ${a.name}`.trim()]);
+    if (!options.length) {
+      toast("Все статьи справочника уже есть в отчёте");
+      return;
+    }
+    const parentRow = (a) => rows.filter((x) => x.kind === "article").find((x) => x.drill?.a_tree?.[0] === `pl_item:${a.parent_id}`
+      || x.drill?.a_tree?.[0] === `cash_flow_item:${a.parent_id}`);
+    openForm({
+      title: "Статья в отчёт",
+      fields: [
+        { name: "article_id", label: "Статья", type: "select", required: true, options: [["", "— выберите —"], ...options] },
+        { name: "after_id", label: "Поставить после строки", type: "select",
+          hint: "Пусто — сразу после вышестоящей статьи (если она есть в отчёте), иначе в начало.",
+          options: [["", "— после вышестоящей статьи —"], ...rows.map((x) => [String(x.id), `${x.code ?? ""} ${x.title}`.trim()])] },
+      ],
+      values: { after_id: after ? String(after.id) : "" },
+      onSubmit: async (v) => {
+        const article = articles.find((a) => String(a.id) === v.article_id);
+        if (!article) throw new Error("Выберите статью");
+        // после вышестоящей статьи и уже добавленных её подстатей с меньшим кодом
+        let afterId = v.after_id ? Number(v.after_id) : null;
+        if (!afterId) {
+          const parent = parentRow(article);
+          if (parent) {
+            const idx = rows.indexOf(parent);
+            let last = parent;
+            for (const x of rows.slice(idx + 1)) {
+              if (!(x.level > parent.level)) break;
+              last = x;
+            }
+            afterId = last.id;
+          }
+        }
+        await api.post(`/api/organizations/${ctx.org().id}/report-form-rows`, { article_id: article.id, after_id: afterId });
+        toast("Статья добавлена в отчёт");
+        await load();
+      },
+    });
+  }
+
   function editRow(r) {
     const indicator = r.kind === "indicator";
     let dialog = null;
@@ -167,16 +217,16 @@ export function managementReport({ box, ctx }) {
       el("button", { type: "button", class: "secondary", onclick: () => { dialog?.close(); addRow(r); } },
         "+ Свой показатель после этой строки"),
       ...(r.added ? [el("button", { type: "button", class: "danger", onclick: async () => {
-        if (!window.confirm(`Удалить показатель «${r.title}»?`)) return;
+        if (!window.confirm(r.kind === "article" ? `Убрать статью «${r.title}» из отчёта? Проводки не меняются.` : `Удалить показатель «${r.title}»?`)) return;
         await api.delete(`/api/report-form-rows/${r.id}`);
         dialog?.close();
         toast("Показатель удалён");
         await load();
-      } }, "Удалить показатель")] : []));
+      } }, r.kind === "article" ? "Убрать статью из отчёта" : "Удалить показатель")] : []));
     dialog = openForm({
       title: `${r.code ?? ""} ${r.title}`,
       fields: [
-        ...(r.added ? [{ name: "name", label: "Название", required: true }, { name: "code", label: "Код" }] : []),
+        ...(r.added && indicator ? [{ name: "name", label: "Название", required: true }, { name: "code", label: "Код" }] : []),
         ...(indicator ? indicatorFields(r) : []),
         { name: "invert", label: "Обратный знак (показывать сумму с противоположным знаком)", type: "checkbox" },
       ],
@@ -184,7 +234,7 @@ export function managementReport({ box, ctx }) {
       extra,
       onSubmit: async (v) => {
         const body = indicator ? indicatorBody(v) : { formula: "", invert: v.invert };
-        if (r.added) Object.assign(body, { name: v.name, code: v.code || null });
+        if (r.added && indicator) Object.assign(body, { name: v.name, code: v.code || null });
         await api.put(`/api/report-form-rows/${r.id}`, body);
         toast("Сохранено");
         await load();
@@ -196,7 +246,7 @@ export function managementReport({ box, ctx }) {
     const byMethods = mode === "methods";
     methodBox.hidden = !byMethods;
     hint.hidden = warning.hidden = tableBox.hidden = byMethods;
-    addButton.hidden = true;
+    addButton.hidden = addArticleButton.hidden = true;
     if (byMethods) {
       bar.node.hidden = true;
       await methods.load();
@@ -212,7 +262,7 @@ export function managementReport({ box, ctx }) {
       return;
     }
     hint.hidden = false;
-    addButton.hidden = !canEdit();
+    addButton.hidden = addArticleButton.hidden = !canEdit();
     warning.textContent = "";
     hintText.textContent = "Строки — в порядке загруженного справочника. Статьи: ОПиУ — по начислению, статьи только ДДС — по деньгам; "
       + "доходы, расходы, поступления и выплаты — положительными числами. Показатели считаются по формулам"

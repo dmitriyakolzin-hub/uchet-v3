@@ -162,9 +162,11 @@ class FormRowIn(BaseModel):
 
 
 class FormRowNew(FormRowIn):
-    """Свой показатель (27.1): встаёт после строки after_id (пусто — в начало формы)."""
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
+    """Своя строка (27.1): показатель или статья (article_id, 27.2 — например, новая подстатья ФОТ);
+    встаёт после строки after_id (пусто — в начало формы)."""
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)] | None = None
     after_id: int | None = None
+    article_id: int | None = None
 
 
 class FormRowOut(BaseModel):
@@ -179,12 +181,13 @@ class FormRowOut(BaseModel):
     opening: Decimal = Decimal("0")
     opening_from: dt.date | None = None
     added: bool = False
+    article_id: int | None = None
 
 
 def _form_out(r: ReportFormRow) -> FormRowOut:
     return FormRowOut(id=r.id, code=r.code, name=r.name, kind=r.kind, formula=r.formula, invert=r.invert,
                       value_format=r.value_format, cumulative=r.cumulative, opening=r.opening,
-                      opening_from=r.opening_from, added=r.added)
+                      opening_from=r.opening_from, added=r.added, article_id=r.article_id)
 
 
 def _form_row(db: Session, user: User, row_id: int) -> ReportFormRow:
@@ -211,7 +214,7 @@ def _apply_form(db: Session, row: ReportFormRow, body: FormRowIn) -> None:
         except FormulaError as exc:
             raise HTTPException(unprocessable, detail=f"Формула: {exc}") from None
     row.formula, row.invert = body.formula, body.invert
-    if row.added:  # название и код меняются только у своих показателей — у строк файла они из справочника
+    if row.added and row.kind == "indicator":  # название и код — только у своих показателей (у статей — из справочника)
         if "name" in fields and body.name:
             row.name = body.name
         if "code" in fields:
@@ -269,15 +272,34 @@ def add_form_row(organization_id: int, body: FormRowNew, user: CurrentUser, db: 
         after = next((r for r in rows if r.id == body.after_id), None)
         if after is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Строка формы не найдена")
+    unprocessable = status.HTTP_422_UNPROCESSABLE_CONTENT
+    article = None
+    if body.article_id is not None:
+        article = db.get(Article, body.article_id)
+        if article is None or article.organization_id != organization_id:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Статья не найдена")
+        if any(r.kind == "article" and r.article_id == article.id for r in rows):
+            raise HTTPException(unprocessable, detail=f"Статья «{article.name}» уже есть в форме")
+        if body.formula:
+            raise HTTPException(unprocessable, detail="Формула бывает только у показателя")
+    elif not body.name:
+        raise HTTPException(unprocessable, detail="Укажите название показателя")
     position = after.position + 1 if after else 1
     for r in rows:
         if r.position >= position:
             r.position += 1
-    row = ReportFormRow(organization_id=organization_id, position=position, name=body.name, kind="indicator",
-                        added=True, after_code=after.code if after else None)
+    code = (article.code or "").rstrip(".") or None if article else None
+    if code and any(r.code == code for r in rows):
+        code = None  # код статьи уже занят другой строкой формы — строка без кода
+    row = ReportFormRow(organization_id=organization_id, position=position, name=body.name or article.name,
+                        kind="article" if article else "indicator", article_id=article.id if article else None,
+                        code=code, added=True, after_code=after.code if after else None)
     db.add(row)
     db.flush()
-    _apply_form(db, row, body)
+    if article:  # у строки-статьи — только знак; код и название — из справочника
+        row.invert = body.invert
+    else:
+        _apply_form(db, row, body)
     if after is not None and after.code is None:  # строка без кода (заголовок) — при перезагрузке ищем выше
         up = next((r for r in reversed(rows) if r.position < after.position and r.code), None)
         row.after_code = up.code if up else None

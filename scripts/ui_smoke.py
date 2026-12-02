@@ -712,6 +712,11 @@ with sync_playwright() as p:
     page.once("dialog", lambda dlg: dlg.accept())
     page.locator("dialog[open] button", has_text="Удалить показатель").click()
     expect(own).to_have_count(0)
+    # статья справочника строкой отчёта (27.2): выбор статьи и отмена
+    page.click("button:has-text('+ Статья в отчёт')")
+    d = page.locator("dialog[open]", has_text="Статья в отчёт")
+    expect(d.locator("[name=article_id] option").nth(1)).to_be_attached()
+    d.locator("button", has_text="Отмена").click()
     expect(page.locator(".tabulator-row", has_text="Дератизация")).to_be_visible()
     page.locator(".compare-bar:visible [aria-label='Сравнить']").select_option("avg6")
     expect(profit.locator(".cmp").first).to_be_visible()
