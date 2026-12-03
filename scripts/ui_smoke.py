@@ -615,6 +615,14 @@ with sync_playwright() as p:
     with page.expect_download() as dl:
         page.click("button:has-text('Скачать в Excel')")
     assert dl.value.suggested_filename.startswith("osv_")
+    # быстрый выбор периода (27.7): текущий месяц узнан по датам; «1 квартал» ставит даты; возврат к месяцу
+    period = page.locator("select[aria-label='Период отчёта']:visible")
+    expect(period).to_have_value(f"m{TODAY.month}")
+    period.select_option("q1")
+    expect(page.locator("input[aria-label='По дату']:visible")).to_have_value(f"{TODAY.year}-03-31")
+    period.select_option(f"m{TODAY.month}")
+    expect(page.locator("input[aria-label='С даты']:visible")).to_have_value(MONTH_START.isoformat())
+    expect(page.locator(".tabulator-row", has_text="Сбер, основной")).to_contain_text("8 499,50")
 
     # ДДС: остатки и статья, расшифровка ячейки
     page.click("button.tab:has-text('ДДС')")
