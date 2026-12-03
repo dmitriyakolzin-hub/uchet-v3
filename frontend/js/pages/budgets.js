@@ -1,6 +1,7 @@
 // «Бюджеты»: бюджеты на год / квартал / месяц и их версии (черновик → утверждена → архив).
 import { api } from "../api.js";
 import { openPlanGrid } from "../plangrid.js";
+import { renderDebts } from "./debts.js";
 import { renderNorms } from "./plannorms.js";
 import { renderStaff } from "./staff.js";
 import { el, instruction, openForm, toast } from "../ui.js";
@@ -47,7 +48,7 @@ export async function renderBudgets(view) {
   const addButton = el("button", { type: "button", onclick: () => addBudget() }, "Новый бюджет");
   const list = el("div");
   // вкладки (23.1): «Бюджеты и версии» и «Нормативы»
-  let tab = ["norms", "staff"].includes(recall(TAB_KEY)) ? recall(TAB_KEY) : "budgets";
+  let tab = ["norms", "staff", "debts"].includes(recall(TAB_KEY)) ? recall(TAB_KEY) : "budgets";
   const tabBar = el("div", { class: "tabs", role: "tablist" });
   const budgetsBox = el("div", {},
     instruction("Бюджет — на год, квартал или месяц. Ежемесячный пересмотр — новая версия: копия утверждённой, "
@@ -56,17 +57,19 @@ export async function renderBudgets(view) {
     list);
   const normsBox = el("div");
   const staffBox = el("div");
+  const debtsBox = el("div");
 
   view.replaceChildren(
     el("div", { class: "page-head" }, el("h1", {}, "Бюджеты"), el("label", { class: "inline" }, "Организация ", orgSelect)),
-    tabBar, budgetsBox, normsBox, staffBox,
+    tabBar, budgetsBox, normsBox, staffBox, debtsBox,
   );
 
   function showTab() {
     // руководителю ЦФУ на этой странице — только штатное расписание своего ЦФУ (docs/TZ.md, раздел 33, «Детали 25.4»)
     const onlyStaff = org.role === "executor_head";
     if (onlyStaff) tab = "staff";
-    const tabs = [["budgets", "Бюджеты и версии"], ["norms", "Нормативы"], ["staff", "Штатное расписание"]]
+    const tabs = [["budgets", "Бюджеты и версии"], ["norms", "Нормативы"], ["staff", "Штатное расписание"],
+      ...(org.restricted ? [] : [["debts", "Кредиты и лизинг"]])]
       .filter(([key]) => !onlyStaff || key === "staff");
     tabBar.replaceChildren(...tabs.map(([key, label]) =>
       el("button", { type: "button", role: "tab", class: key === tab ? "tab active" : "tab",
@@ -74,8 +77,10 @@ export async function renderBudgets(view) {
     budgetsBox.hidden = tab !== "budgets";
     normsBox.hidden = tab !== "norms";
     staffBox.hidden = tab !== "staff";
+    debtsBox.hidden = tab !== "debts";
     if (tab === "norms") renderNorms(normsBox, org);
     if (tab === "staff") renderStaff(staffBox, org);
+    if (tab === "debts") renderDebts(debtsBox, org);
   }
 
   const canManage = () => org.permissions.includes("supervise");

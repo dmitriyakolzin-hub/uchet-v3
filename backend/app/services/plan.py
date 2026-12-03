@@ -166,7 +166,7 @@ def cell_list(db: Session, version: BudgetVersion, kind: str, article_ids: list[
         query = query.where(Operation.legal_entity_id == legal_entity_id)
     return [{"operation_id": op.id, "cfo_id": op.plan_cfo_id, "executor_id": op.plan_executor_id,
              "project_id": op.plan_project_id, "article_id": op.article_id, "month": op.op_date.month,
-             "auto": op.plan_auto,
+             "auto": op.plan_auto or op.plan_debt_id is not None, "debt_id": op.plan_debt_id,
              "amount": sum((p.amount or Decimal(0) for p in op.postings), Decimal("0.00"))}
             for op in db.scalars(query.order_by(Operation.op_date, Operation.plan_cfo_id, Operation.id))]
 
@@ -176,7 +176,8 @@ def _cell_op(db: Session, version_id: int, kind: str, cfo_id: int | None, articl
     """Ячейка: ручная (auto=False) или посчитанная из плана объёмов (auto=True) — они хранятся рядом."""
     query = select(Operation).where(Operation.budget_version_id == version_id, Operation.plan_kind == kind,
                                     Operation.article_id == article_id, Operation.op_date == op_date,
-                                    _project_is(project_id), Operation.plan_auto.is_(auto))
+                                    _project_is(project_id), Operation.plan_auto.is_(auto),
+                                    Operation.plan_debt_id.is_(None))  # ячейки графиков кредитов — свои
     query = query.where(Operation.plan_cfo_id.is_(None) if cfo_id is None else Operation.plan_cfo_id == cfo_id)
     query = query.where(Operation.plan_executor_id.is_(None) if executor_id is None
                         else Operation.plan_executor_id == executor_id)
@@ -325,9 +326,14 @@ def grid(db: Session, version: BudgetVersion, kind: str, cfo_id: int | None) -> 
                         Operation.plan_project_id.is_(None))  # оплаты инвестпроектов — в плане инвестиций
     values: dict[tuple[int, int | None], dict[str, Decimal]] = {}
     auto: dict[int, dict[str, Decimal]] = {}  # посчитано из плана объёмов — отдельной строкой, только просмотр
+    debt: dict[int, dict[str, Decimal]] = {}  # из графиков кредитов и лизинга — отдельной строкой, только просмотр
     for op in db.scalars(query):
         amount = sum((p.amount or Decimal(0) for p in op.postings), Decimal("0.00"))
         key = month_key(op.op_date.year, op.op_date.month)
+        if op.plan_debt_id is not None:
+            row = debt.setdefault(op.article_id, {})
+            row[key] = row.get(key, Decimal("0.00")) + amount
+            continue
         if op.plan_auto:
             auto.setdefault(op.article_id, {})[key] = amount
             continue
@@ -340,6 +346,9 @@ def grid(db: Session, version: BudgetVersion, kind: str, cfo_id: int | None) -> 
         if a.id in auto:
             rows.append({"article_id": a.id, "executor_id": None, "executor_name": "", "auto": True,
                          "name": f"{a.display_name} (из объёмов)", "group": group, "values": auto[a.id]})
+        if a.id in debt:
+            rows.append({"article_id": a.id, "executor_id": None, "executor_name": "", "auto": True, "debt": True,
+                         "name": f"{a.display_name} (из графиков)", "group": group, "values": debt[a.id]})
         for (article_id, executor_id), v in sorted(values.items(), key=lambda kv: labels.get(kv[0][1] or 0, "").lower()):
             if article_id == a.id and executor_id is not None:
                 rows.append({"article_id": a.id, "executor_id": executor_id, "executor_name": labels[executor_id],
@@ -447,6 +456,7 @@ def copy_plan(db: Session, source: BudgetVersion, target: BudgetVersion, user: U
             article_id=op.article_id, description=op.description, status="plan", created_by=user.id,
             budget_version_id=target.id, plan_kind=op.plan_kind, plan_cfo_id=op.plan_cfo_id,
             plan_executor_id=op.plan_executor_id, plan_project_id=op.plan_project_id, plan_auto=op.plan_auto,
+            plan_debt_id=op.plan_debt_id,
         )
         columns = ["line_no", "debit_account_id", "credit_account_id", "amount", "currency_id", "amount_rub",
                    "amount_rub_manual", "quantity"]
