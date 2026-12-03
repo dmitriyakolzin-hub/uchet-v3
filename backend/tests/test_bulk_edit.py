@@ -81,3 +81,20 @@ def test_bulk_edit(client, env):
     assert bulk(client, env, ids, [{"field": "article", "new": 999999}]).status_code == 422
     assert bulk(client, env, ids, [{"field": "article", "new": utilities}], h=env["ceo"]).status_code == 403
     assert bulk(client, env, ids, [{"field": "article", "new": utilities}], h=env["other"]).status_code == 404
+
+
+def test_account_change_drops_foreign_analytics(client, env):
+    """Расход 26 → расчёты 60.01 (оплата поставщику): ЦФО и статья ОПиУ дебета убираются, контрагент ставится,
+    порядок замен в запросе неважен (27.5)."""
+    op = operation(client, env, "2026-03-05")
+    data = bulk(client, env, [op["id"]], [
+        {"field": "counterparty", "new": env["cp"]["id"], "side": "debit"},
+        {"field": "account", "old": env["acc"]["26"], "new": env["acc"]["60.01"], "side": "debit"},
+    ]).json()
+    assert (data["changed"], data["failed"]) == (1, 0), data
+    op = get(client, env, op)
+    p = op["postings"][0]
+    assert op["status"] == "posted" and p["debit_account_id"] == env["acc"]["60.01"]
+    assert p["debit"] == {"counterparty": env["cp"]["id"]}
+    history = client.get(f"/api/operations/{op['id']}/history", headers=env["h"]).json()
+    assert any("не ведётся" in (e.get("details") or "") for e in history)

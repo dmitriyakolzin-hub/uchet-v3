@@ -192,14 +192,17 @@ function loadCompare() {
 }
 
 /** Переключатели «Сравнить» и «Косты»; состояние общее для отчётов и запоминается в браузере. */
-export function compareBar(onChange) {
+export function compareBar(onChange, { highlight = false } = {}) {
   const state = loadCompare();
+  // подсветка «к среднему» (27.6): только там, где её передали — в «Управленческом»
+  const level = highlight ? el("input", { type: "checkbox", "aria-label": "Подсветка к среднему", checked: state.highlight !== false }) : null;
   const select = el("select", { "aria-label": "Сравнить" },
     ...COMPARE_MODES.map(([v, t]) => el("option", { value: v, selected: v === state.compare }, t)));
   const costs = el("input", { type: "checkbox", "aria-label": "Косты", checked: state.costs });
   const save = () => {
     state.compare = select.value;
     state.costs = costs.checked;
+    if (level) state.highlight = level.checked;
     try {
       localStorage.setItem(COMPARE_KEY, JSON.stringify(state));
     } catch { /* без памяти браузера — только на эту страницу */ }
@@ -207,11 +210,15 @@ export function compareBar(onChange) {
   };
   select.addEventListener("change", save);
   costs.addEventListener("change", save);
+  level?.addEventListener("change", save);
   const node = el("div", { class: "filters compare-bar" },
     el("label", {}, "Сравнить ", select),
-    el("label", { class: "check", title: "Доля каждой цифры к выручке того же месяца" }, costs, " Косты (% к выручке)"));
+    el("label", { class: "check", title: "Доля каждой цифры к выручке того же месяца" }, costs, " Косты (% к выручке)"),
+    level ? el("label", { class: "check", title: "Месяц выше среднего за период — зелёный у доходов и красный у расходов, "
+      + "около среднего (±5 %) — жёлтый; с «Костами» сравнивается доля в выручке" }, level, " Подсветка к среднему") : null);
   return {
     node,
+    highlight: () => Boolean(level?.checked),
     params: () => ({ compare: select.value || null, costs: costs.checked ? "true" : null }),
   };
 }

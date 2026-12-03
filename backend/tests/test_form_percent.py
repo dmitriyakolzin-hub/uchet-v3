@@ -119,3 +119,16 @@ def test_article_row_added(client, env):
     row = report(client, env)["by_code"]["2.3.2"]
     assert row["values"]["total"]["fact"] == "7000.00"
     assert client.delete(f"/api/report-form-rows/{row['id']}", headers=env["h"]).status_code == 204
+
+
+def test_indicator_direction(client, env):
+    """Направление «что лучше» у показателя — как у первой строки формулы (подсветка к среднему, 27.6)."""
+    load(client, env, preview(client, env, xlsx(FORM)))
+    rows = report(client, env)["by_code"]
+    assert rows["1.0"]["better"] == 1  # 1.1 − 1.2: выручка
+    assert rows["2.3"]["better"] == -1  # статья расхода
+    client.post(f"{env['o']}/report-form-rows", headers=env["h"], json={
+        "name": "Кост аренды", "code": "7.1", "formula": "2.3 / 1.0", "value_format": "percent"})
+    client.post(f"{env['o']}/report-form-rows", headers=env["h"], json={"name": "Прибыль", "code": "7.2", "formula": "3.1 - 2.3"})
+    rows = report(client, env)["by_code"]
+    assert rows["7.1"]["better"] == -1 and rows["7.2"]["better"] == 1 and rows["3.1"]["better"] == 1

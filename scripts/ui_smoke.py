@@ -718,6 +718,7 @@ with sync_playwright() as p:
     expect(d.locator("[name=article_id] option").nth(1)).to_be_attached()
     d.locator("button", has_text="Отмена").click()
     expect(page.locator(".tabulator-row", has_text="Дератизация")).to_be_visible()
+    expect(page.locator(".compare-bar:visible [aria-label='Подсветка к среднему']")).to_be_visible()  # 27.6
     page.locator(".compare-bar:visible [aria-label='Сравнить']").select_option("avg6")
     expect(profit.locator(".cmp").first).to_be_visible()
     page.locator(".compare-bar:visible [aria-label='Сравнить']").select_option("")
