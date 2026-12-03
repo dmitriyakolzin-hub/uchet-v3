@@ -1,5 +1,7 @@
 """Методы планирования (docs/TZ.md, раздел 22): сверху вниз (12.3) и ретроспективный (12.4).
 
+По прошлому году (28.2): пустая ячейка = факт того же месяца прошлого года × (1 + рост %).
+
 Ретроспективный: пустая ячейка плана = среднее за N (1, 3, 6, 12) месяцев перед её месяцем; прошедшие месяцы
 базы — факт, текущий и будущие месяцы этого бюджета — план; месяцы без факта и вне бюджета в среднее не входят;
 заполненные ячейки не меняются.
@@ -227,6 +229,70 @@ def retrospective(db: Session, version: BudgetVersion, kind: str, cfo: Cfo | Non
                 if average > 0:
                     planned[key] = average  # следующие месяцы берут его в базу
                     cells.append(plan.Cell(article_id, month, average))
+        if cells:
+            plan.set_cells(db, version, kind, cfo_id, cells, user, guard=guard)
+            result.filled += len(cells)
+    db.flush()
+    return result
+
+
+@dataclass
+class LastYearResult:
+    filled: int = 0
+    kept: int = 0
+    cfos: int = 0
+    no_base: list[int] = field(default_factory=list)  # месяцы, у которых прошлый год ещё не закончился
+
+
+def last_year(db: Session, version: BudgetVersion, kind: str, cfo: Cfo | None, with_branch: bool,
+              growth: dict[str, Decimal], default_growth: Decimal, user: User, today: dt.date | None = None,
+              guard=None) -> LastYearResult:
+    """План года «по прошлому году» (docs/TZ.md, раздел 36, «Детали 28.2»): пустая ячейка = факт того же месяца
+    прошлого года × (1 + рост %). Рост — по группе статьи (подпись группы сетки: «Выручка», «Операционная:
+    выплаты» …), иначе общий. Месяц прошлого года, который ещё не закончился, не берётся. Заполненные ячейки
+    (в том числе из графиков кредитов) не меняются."""
+    if kind not in ("pl", "cf"):
+        raise plan.PlanError("По прошлому году заполняется план ОПиУ или ДДС")
+    if kind == "pl" and cfo is None:
+        raise plan.PlanError("План ОПиУ заполняется по ЦФО — выберите ЦФО")
+    budget = db.get(Budget, version.budget_id)
+    today = today or dt.date.today()
+    current = _month_index(today)
+    if kind == "pl":
+        cfos = (list(db.scalars(select(Cfo).where(Cfo.path.op("<@")(cfo.path), Cfo.is_active).order_by(Cfo.path)))
+                if with_branch else [cfo])
+        cfo_ids: list[int | None] = [c.id for c in cfos]
+    else:
+        cfo_ids = [None]
+    articles = plan.plan_articles(db, budget.organization_id, kind)
+    months = sorted(budget.months)
+    result = LastYearResult(cfos=len(cfo_ids))
+    base_index = {m: _month_index(dt.date(budget.year - 1, m, 1)) for m in months}
+    result.no_base = [m for m in months if base_index[m] >= current]
+    ready = [m for m in months if base_index[m] < current]
+    if not ready:
+        return result
+    fact = _monthly_fact(db, budget.organization_id, kind, [c for c in cfo_ids if c is not None] or None,
+                         dt.date(budget.year - 1, ready[0], 1),
+                         _shift(dt.date(budget.year - 1, ready[-1], 1), 1) - dt.timedelta(days=1))
+    existing = set()
+    query = (select(Operation.op_date, Operation.plan_cfo_id, Operation.article_id)
+             .where(Operation.budget_version_id == version.id, Operation.plan_kind == kind,
+                    Operation.plan_project_id.is_(None)).distinct())
+    for day, cfo_id, article_id in db.execute(query).all():
+        existing.add((day.month, cfo_id, article_id))
+    for cfo_id in cfo_ids:
+        cells = []
+        for article, group in articles:
+            rate = growth.get(group, default_growth)
+            for month in ready:
+                if (month, cfo_id, article.id) in existing:
+                    result.kept += 1
+                    continue
+                base = fact.get((base_index[month], cfo_id, article.id), ZERO)
+                amount = (base * (100 + rate) / 100).quantize(CENT, rounding=ROUND_HALF_UP)
+                if amount > 0:
+                    cells.append(plan.Cell(article.id, month, amount))
         if cells:
             plan.set_cells(db, version, kind, cfo_id, cells, user, guard=guard)
             result.filled += len(cells)

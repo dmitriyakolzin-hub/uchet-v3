@@ -1,6 +1,7 @@
 // «Бюджеты»: бюджеты на год / квартал / месяц и их версии (черновик → утверждена → архив).
 import { api } from "../api.js";
 import { openPlanGrid } from "../plangrid.js";
+import { openYearModel } from "../yearmodel.js";
 import { renderDebts } from "./debts.js";
 import { renderNorms } from "./plannorms.js";
 import { renderStaff } from "./staff.js";
@@ -160,6 +161,9 @@ export async function renderBudgets(view) {
     const link = (text, onclick, cls = "") => el("button", { type: "button", class: `link ${cls}`, onclick }, text);
     const actions = [link(v.status === "draft" ? "Ввести план" : "Открыть план",
       () => openPlanGrid(view, { org, budget, version: v, onBack: () => renderBudgets(view) }))];
+    if (!org.restricted) {
+      actions.push(link("Модель года", () => openYearModel(view, { org, budget, version: v, onBack: () => renderBudgets(view) })));
+    }
     if (canManage()) {
       actions.push(link("Переименовать", () => renameVersion(v)));
       if (v.status === "draft") {

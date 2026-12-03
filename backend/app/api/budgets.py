@@ -19,6 +19,7 @@ from app.api.access import (
     get_organization_any,
     get_organization_for,
     get_organization_viewer,
+    forbid_scoped,
     org_permissions,
 )
 from app.api.deps import CurrentUser, DbSession
@@ -36,7 +37,8 @@ from app.models import (
     Posting,
     User,
 )
-from app.services import plan, plan_access, plan_methods
+from app.services import plan, plan_access, plan_methods, report_xlsx, year_model
+from app.services.report_xlsx import XlsxColumn
 from app.services.articles import labels as article_labels
 from app.services.articles import subtree_ids
 from app.services.journal import JournalError
@@ -711,6 +713,90 @@ def fill_retrospective(version_id: int, body: RetroIn, user: CurrentUser, db: Db
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     db.commit()
     return RetroOut(**result.__dict__)
+
+
+# --- Модель года (docs/TZ.md, раздел 36, «Детали 28.3») ---
+
+
+class ModelRowOut(BaseModel):
+    key: str
+    title: str
+    kind: str
+    level: int
+    parent: str | None
+    values: dict[str, Decimal]
+    negative: list[str]
+
+
+class ModelOut(BaseModel):
+    version: VersionOut
+    budget_title: str
+    columns: list[dict]
+    rows: list[ModelRowOut]
+    cash_date: dt.date
+
+
+def _model(db: Session, user: User, version_id: int):
+    version = _get_version(db, user, version_id, Perm.VIEW)
+    budget = db.get(Budget, version.budget_id)
+    forbid_scoped(db, user, budget.organization_id)  # деньги и кредиты всей организации — не руководителям ЦФО/ЦФУ
+    return version, budget, year_model.build(db, version)
+
+
+@router.get("/budget-versions/{version_id}/model", response_model=ModelOut)
+def get_model(version_id: int, user: CurrentUser, db: DbSession):
+    version, budget, model = _model(db, user, version_id)
+    return ModelOut(version=_version_out(version), budget_title=budget.title, cash_date=model.cash_date,
+                    columns=[{"key": c.key, "title": c.title} for c in model.columns],
+                    rows=[ModelRowOut(**r.__dict__) for r in model.rows])
+
+
+@router.get("/budget-versions/{version_id}/model.xlsx")
+def model_xlsx(version_id: int, user: CurrentUser, db: DbSession):
+    version, budget, model = _model(db, user, version_id)
+    columns = [XlsxColumn("Строка", 60)] + [XlsxColumn(c.title, 16, money=True) for c in model.columns]
+    rows = [(r.level, [r.title] + [r.values.get(c.key) for c in model.columns], r.kind in ("block", "total", "balance"))
+            for r in model.rows]
+    content = report_xlsx.build(f"Модель года — {budget.title}", f"Версия: {version.name}", columns, rows)
+    return Response(content, media_type=XLSX_TYPE,
+                    headers={"Content-Disposition": f'attachment; filename="model_{version.id}.xlsx"'})
+
+
+# --- По прошлому году: факт того же месяца × рост (docs/TZ.md, раздел 36, «Детали 28.2») ---
+
+Growth = Annotated[Decimal, Field(ge=-100, le=1000, max_digits=7, decimal_places=2)]
+
+
+class LastYearIn(BaseModel):
+    kind: Literal["pl", "cf"]
+    cfo_id: int | None = None
+    branch: bool = False
+    growth: dict[str, Growth] = Field(default_factory=dict, max_length=50)  # подпись группы сетки → рост, %
+    default_growth: Growth = Decimal("0")
+
+
+class LastYearOut(BaseModel):
+    filled: int
+    kept: int
+    cfos: int
+    no_base: list[int]
+
+
+@router.post("/budget-versions/{version_id}/last-year", response_model=LastYearOut)
+def fill_last_year(version_id: int, body: LastYearIn, user: CurrentUser, db: DbSession):
+    """Пустые ячейки плана — фактом того же месяца прошлого года с ростом; заполненные не меняются."""
+    version = _get_version(db, user, version_id, Perm.DRAFT)
+    cfo = _target_cfo(db, user, version, body.cfo_id) if body.cfo_id is not None else None
+    if cfo is None:
+        _check_plan_cfo(db, user, db.get(Budget, version.budget_id).organization_id, None)
+    try:
+        result = plan_methods.last_year(db, version, body.kind, cfo if body.kind == "pl" else None, body.branch,
+                                        body.growth, body.default_growth, user, guard=_guard(db, user, version))
+    except (plan.PlanError, JournalError) as exc:
+        db.rollback()
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    db.commit()
+    return LastYearOut(**result.__dict__)
 
 
 # --- План в Excel ---
