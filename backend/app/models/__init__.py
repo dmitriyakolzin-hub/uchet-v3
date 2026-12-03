@@ -24,6 +24,7 @@ from app.models.calendar import (
 from app.models.cfo import Cfo, Employee, Executor
 from app.models.closing import AllocationRule, AllocationRun, PeriodClosing, ResultClosing, RoutineRule, RoutineRun
 from app.models.currency import Currency, ExchangeRate
+from app.models.debt import DebtSchedule, DebtScheduleLine
 from app.models.fixed_asset import DepreciationRun, FixedAsset
 from app.models.journal import Operation, OperationEvent, Posting
 from app.models.membership import Membership
@@ -52,6 +53,8 @@ from app.models.user import User
 __all__ = [
     "Account",
     "AllocationRule",
+    "DebtSchedule",
+    "DebtScheduleLine",
     "AllocationRun",
     "AccountAnalytic",
     "Article",

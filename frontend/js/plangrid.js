@@ -434,6 +434,7 @@ export async function openPlanGrid(view, { org, budget, version, onBack }) {
           return r.executor_id ? `${name}: ${r.executor_name}` : name; },
         formatter: (c) => {
           const r = c.getRow().getData();
+          if (r.auto && r.debt) return `<span class="muted" title="Из графика кредита / лизинга — меняйте график на вкладке «Кредиты и лизинг»">${escapeHtml(c.getValue())}</span>`;
           if (r.auto) return `<span class="muted" title="Посчитано из плана объёмов — меняйте объёмы">${escapeHtml(c.getValue())}</span>`;
           return r.executor_id ? `<span class="muted">↳ ${escapeHtml(r.executor_name)}</span>` : escapeHtml(c.getValue());
         } },
@@ -453,7 +454,7 @@ export async function openPlanGrid(view, { org, budget, version, onBack }) {
         formatter: moneyOrEmpty, bottomCalc: sumCalc, bottomCalcFormatter: moneyOrEmpty },
     ]);
     const rows = data.rows.map((r) => ({
-      key: `${r.project_id ?? 0}:${r.article_id}:${r.executor_id ?? 0}${r.auto ? ":auto" : ""}`, article_id: r.article_id, auto: !!r.auto,
+      key: `${r.project_id ?? 0}:${r.article_id}:${r.executor_id ?? 0}${r.debt ? ":debt" : r.auto ? ":auto" : ""}`, article_id: r.article_id, auto: !!r.auto, debt: !!r.debt,
       executor_id: r.executor_id ?? null, project_id: r.project_id ?? null,
       executor_name: r.executor_name ?? "", name: r.name, group: r.group, ...r.values,
       total: sumMoney(Object.values(r.values)),

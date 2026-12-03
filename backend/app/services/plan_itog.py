@@ -122,6 +122,7 @@ def _cell_query(version: BudgetVersion, kind: str, article_id: int, start: dt.da
     query = select(Operation).where(
         Operation.budget_version_id == version.id, Operation.plan_kind == kind, Operation.article_id == article_id,
         Operation.op_date == start, Operation.plan_project_id.is_(None), Operation.plan_auto.is_(False),
+        Operation.plan_debt_id.is_(None),
         Operation.plan_executor_id.is_not(None) if with_executor else Operation.plan_executor_id.is_(None))
     if branch is not None:
         query = query.where(Operation.plan_cfo_id.in_(branch))
