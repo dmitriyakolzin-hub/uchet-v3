@@ -30,7 +30,7 @@ export function managementReport({ box, ctx }) {
   const warning = el("p", { class: "muted" });
   const tableBox = el("div");
   // «Сравнить» и «Косты» — у факта (шаг 17.1); выручка — строка «Выручка со скидками» формы
-  const bar = compareBar(() => load());
+  const bar = compareBar(() => load(), { highlight: true });
   // «План по методам» (шаг 23.2) — своя таблица на месяц
   const methodBox = el("div", { hidden: true });
   const methods = methodPlan({ box: methodBox, ctx });
@@ -270,11 +270,41 @@ export function managementReport({ box, ctx }) {
         + "добавить строку, например фудкост = 2.1 ÷ 1.0 в процентах)" : "")
       + ". Щёлкните по сумме факта статьи — откроются проводки, по плану (или «·») — плановые операции."
       + (data.compare ? ` Синим — сравнение ${data.compare_title}: зелёный процент — лучше, красный — хуже.` : "")
-      + (data.revenue ? ` «Косты» — доля к строке «${data.revenue_title || "выручка не найдена в форме"}».` : "");
+      + (data.revenue ? ` «Косты» — доля к строке «${data.revenue_title || "выручка не найдена в форме"}».` : "")
+      + (mode === "fact" && bar.highlight() ? " Подсветка к среднему: месяц выше среднего за период — зелёный у доходов и прибыли, "
+        + "красный у расходов; ниже — наоборот; около среднего (±5 %) — жёлтый. С «Костами» сравнивается доля в выручке." : "");
     const parts = PARTS[mode];
+    // подсветка к среднему (27.6): месяц сравнивается со средним строки за месяцы отчёта; с «Костами» — доля в выручке
+    const monthKeys = data.columns.filter((c) => c.key !== "total").map((c) => c.key);
+    const levelOn = mode === "fact" && bar.highlight() && monthKeys.length > 1;
+    const LEVELS = ["lvl-good", "lvl-bad", "lvl-mid"];
+    const levelOf = (r, key) => {
+      if (!levelOn || key === "total" || r.kind === "header" || !r.better) return "";
+      const value = (k) => {
+        const v = Number(r.values?.[k]?.fact ?? 0);
+        if (data.revenue && r.value_format !== "percent") {
+          const rev = Number(data.revenue[k] ?? 0);
+          return rev ? v / rev : null;
+        }
+        return v;
+      };
+      const values = monthKeys.map(value).filter((x) => x !== null);
+      const x = value(key);
+      if (values.length < 2 || x === null) return "";
+      const avg = values.reduce((a, b) => a + b, 0) / values.length;
+      if (!avg && !x) return "";
+      const diff = avg ? (x - avg) / Math.abs(avg) : Math.sign(x);
+      if (Math.abs(diff) <= 0.05) return "lvl-mid";
+      return (diff > 0) === (r.better > 0) ? "lvl-good" : "lvl-bad";
+    };
     const cellText = (c) => {
       const v = c.getValue();
       const r = c.getRow().getData();
+      if (c.getField().endsWith("|fact")) {
+        const cls = levelOf(r, c.getField().split("|")[0]);
+        c.getElement().classList.remove(...LEVELS);
+        if (cls) c.getElement().classList.add(cls);
+      }
       const text = v === null || v === undefined || Number(v) === 0 ? "" : r.value_format === "percent" ? percent(v) : money(v);
       if (r.drill && c.getField().endsWith("|plan") && planArticle(r.drill)) return `<span class="drill">${text || "·"}</span>`;
       const main = text && r.drill && c.getField().endsWith("|fact") ? `<span class="drill">${text}</span>` : text;
