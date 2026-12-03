@@ -727,6 +727,9 @@ with sync_playwright() as p:
     d.locator("button", has_text="Отмена").click()
     expect(page.locator(".tabulator-row", has_text="Дератизация")).to_be_visible()
     expect(page.locator(".compare-bar:visible [aria-label='Подсветка к среднему']")).to_be_visible()  # 27.6
+    # 28.4: аномалии от среднего — флажок и порог; за один месяц аномалий нет (нужно от трёх месяцев)
+    expect(page.locator(".compare-bar:visible [aria-label='Порог аномалии, %']")).to_have_value("50")
+    expect(page.locator(".anomaly-list")).to_have_count(0)
     page.locator(".compare-bar:visible [aria-label='Сравнить']").select_option("avg6")
     expect(profit.locator(".cmp").first).to_be_visible()
     page.locator(".compare-bar:visible [aria-label='Сравнить']").select_option("")

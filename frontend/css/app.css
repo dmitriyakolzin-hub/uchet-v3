@@ -498,3 +498,16 @@ table.year-model tr.model-total td, table.year-model tr.model-balance td { font-
 table.year-model tr.model-total td, table.year-model tr.model-balance td { background: #f4f6fb; }
 table.year-model td.gap { color: #b42318; font-weight: 700; background: #fef3f2; }
 table.year-model .sticky { min-width: 280px; max-width: 420px; }
+
+/* аномалии от среднего в «Управленческом» (28.4) */
+.tabulator-cell.anomaly-good { font-weight: 700; color: #05603a; background: #d1fadf; }
+.tabulator-cell.anomaly-bad { font-weight: 700; color: #912018; background: #fee4e2; }
+.tabulator-cell.anomaly-neutral { font-weight: 700; color: #93370d; background: #fef0c7; }
+.tabulator-cell.anomaly-good .drill, .tabulator-cell.anomaly-bad .drill, .tabulator-cell.anomaly-neutral .drill { color: inherit; }
+.anomaly-list { margin-top: 12px; }
+.anomaly-list summary { font-weight: 600; cursor: pointer; }
+.anomaly-list ul { margin: 6px 0; padding-left: 20px; font-size: 13px; }
+.anomaly-list li.anomaly-good button { color: #05603a; font-weight: 600; }
+.anomaly-list li.anomaly-bad button { color: #912018; font-weight: 600; }
+.anomaly-list li.anomaly-neutral button { color: #93370d; font-weight: 600; }
+.compare-bar input.anomaly-threshold { width: 64px; min-width: 0; display: inline-block; padding: 2px 6px; margin: 0 2px; }
