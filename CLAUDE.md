@@ -1162,3 +1162,11 @@
   пересчитывает черновики), `check_delete`. `plan`: `_cell_op` и `plan_itog._cell_query` не видят ячеек графика, сетка —
   строка «(из графиков)» (`auto` + `debt`), `copy_plan` копирует `plan_debt_id`. API `app/api/debts.py`. Интерфейс: вкладка
   «Кредиты и лизинг» в «Бюджетах» (`js/pages/debts.js`). Тестов 460, ui_smoke дополнен.
+- 2026-12-03 — Шаги 28.2–28.3 (ветка `etap-28-2-last-year`, поверх `etap-28-1-debt-schedules`, PR 126 ещё не влит),
+  `docs/TZ.md`, раздел 36 «Детали 28.2», «Детали 28.3». Миграций нет. `plan_methods.last_year` (факт того же месяца прошлого
+  года × рост; рост по подписи группы сетки; незаконченные базовые месяцы — `no_base`; заполненное не трогается), API
+  `POST /budget-versions/{id}/last-year`, кнопка «По прошлому году» в сетке. `app/services/year_model.py: build` — ОПиУ и ДДС
+  тем же `reports.pl/dds` по плану версии (`_nest` — строки отчёта в дерево), деньги (факт на день перед началом + план,
+  `negative` — разрыв), долг по графикам (`debts.debt_at`); API `GET /budget-versions/{id}/model` и `.xlsx` (VIEW, не
+  руководителям). Интерфейс: `js/yearmodel.js` (ссылка «Модель года» у версии; ▸/▾, «Развернуть / Свернуть всё»,
+  localStorage `yearmodel.open:{org}`). Тестов 462, ui_smoke дополнен.

@@ -490,3 +490,11 @@ table.anomalies .anomaly-open button + button { margin-left: 0.5rem; }
 /* Отчёты: страница прокручивается, шапка таблицы остаётся вверху окна */
 .tabulator.sticky-head { overflow: visible; }
 .tabulator.sticky-head .tabulator-header { position: sticky; top: 0; z-index: 20; }
+
+/* «Модель года» (28.3) */
+table.year-model tr.model-block td { font-weight: 700; background: #eef2f8; }
+table.year-model tr.model-section td, table.year-model tr.model-group td,
+table.year-model tr.model-total td, table.year-model tr.model-balance td { font-weight: 600; }
+table.year-model tr.model-total td, table.year-model tr.model-balance td { background: #f4f6fb; }
+table.year-model td.gap { color: #b42318; font-weight: 700; background: #fef3f2; }
+table.year-model .sticky { min-width: 280px; max-width: 420px; }

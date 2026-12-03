@@ -68,6 +68,7 @@ export async function openPlanGrid(view, { org, budget, version, onBack }) {
   const statusesButton = el("button", { type: "button", class: "secondary", onclick: () => showStatuses() }, "Кто сдал план");
   const topDownButton = el("button", { type: "button", class: "secondary", hidden: true, onclick: () => openTopDown() }, "Сверху вниз");
   const retroButton = el("button", { type: "button", class: "secondary", hidden: true, onclick: () => openRetro() }, "По среднему");
+  const lastYearButton = el("button", { type: "button", class: "secondary", hidden: true, onclick: () => openLastYear() }, "По прошлому году");
   const historyButton = el("button", { type: "button", class: "secondary", onclick: () => showHistory() }, "История изменений");
   const canDraft = org.permissions.includes("draft") && version.status === "draft";
   // администратор и фин. директор (право проводить) утверждают ЦФО и правят план после утверждения — с историей
@@ -81,7 +82,7 @@ export async function openPlanGrid(view, { org, budget, version, onBack }) {
     kindTabs,
     el("div", { class: "filters" }, cfoLabel, executorLabel, modeTabs,
       downloadButton,
-      uploadButton, fileInput, statusesButton, topDownButton, retroButton, historyButton),
+      uploadButton, fileInput, statusesButton, topDownButton, retroButton, lastYearButton, historyButton),
     submitBox,
     status,
     tableBox,
@@ -158,6 +159,36 @@ export async function openPlanGrid(view, { org, budget, version, onBack }) {
     dialog.showModal();
   }
 
+  // По прошлому году (docs/TZ.md, раздел 36, «Детали 28.2»): пустые ячейки — факт того же месяца × (1 + рост %)
+  function openLastYear() {
+    const withBranch = kind === "pl" && hasChildren(cfoId);
+    const groups = [...new Set(data.rows.filter((r) => r.group && !r._group).map((r) => r.group))];
+    const key = (i) => `g${i}`;
+    openForm({
+      title: kind === "pl" ? `По прошлому году: ${cfoSelect.selectedOptions[0]?.textContent ?? ""}` : "По прошлому году: план ДДС",
+      fields: [
+        { name: "default_growth", label: "Рост к прошлому году, % (для всех групп)", placeholder: "0",
+          hint: `Ячейка = факт того же месяца ${budget.year - 1} года × (1 + рост). Заполняются только пустые ячейки; `
+            + "строки из графиков кредитов и введённый план не меняются. Минус — снижение." },
+        ...groups.map((g, i) => ({ name: key(i), label: `${g}, %`, placeholder: "как для всех" })),
+        ...(withBranch ? [{ name: "branch", label: "Вместе с подчинёнными ЦФО (каждый — по своему факту)", type: "checkbox" }] : []),
+      ],
+      values: { branch: false },
+      submitText: "Заполнить",
+      onSubmit: async (v) => {
+        const growth = {};
+        groups.forEach((g, i) => { if (v[key(i)]) growth[g] = parseNumber(v[key(i)]); });
+        const r = await api.post(`/api/budget-versions/${version.id}/last-year`, {
+          kind, cfo_id: kind === "pl" ? cfoId : null, branch: Boolean(v.branch), growth,
+          default_growth: parseNumber(v.default_growth) ?? "0" });
+        const months = r.no_base.map((m) => data.months.find((x) => x.month === m)?.title).filter(Boolean);
+        toast(`Заполнено ячеек: ${r.filled}; с планом не тронуто: ${r.kept}`
+          + (months.length ? `. Без факта прошлого года (месяц не закончился): ${months.join(", ")} — заполните «По среднему»` : ""));
+        await load();
+      },
+    });
+  }
+
   // Ретроспективный (docs/TZ.md, раздел 22, «Детали 12.4»): пустые ячейки — среднее за 1 / 3 / 6 / 12 месяцев
   function openRetro() {
     const withBranch = kind === "pl" && hasChildren(cfoId);
@@ -186,6 +217,7 @@ export async function openPlanGrid(view, { org, budget, version, onBack }) {
     statusesButton.hidden = kind !== "pl";
     topDownButton.hidden = !(kind === "pl" && cfoId && hasChildren(cfoId) && canPlan && mode !== "executor");
     retroButton.hidden = !(canPlan && ((kind === "pl" && cfoId && mode !== "executor") || (kind === "cf" && !org.restricted)));
+    lastYearButton.hidden = retroButton.hidden;
     historyButton.hidden = kind === "inv";
     if (!show) { submitBox.replaceChildren(); return; }
     const rows = await api.get(`/api/budget-versions/${version.id}/cfo-statuses`);
@@ -378,7 +410,7 @@ export async function openPlanGrid(view, { org, budget, version, onBack }) {
     // план объёмов — своя вкладка (docs/TZ.md, раздел 29, «Детали 20.6»)
     const volumes = kind === "vol";
     for (const node of [cfoLabel, executorLabel, modeTabs, downloadButton, uploadButton, statusesButton, topDownButton,
-      retroButton, historyButton, submitBox, status]) if (volumes) node.hidden = true;
+      retroButton, lastYearButton, historyButton, submitBox, status]) if (volumes) node.hidden = true;
     if (volumes) {
       table?.destroy();
       table = null;
