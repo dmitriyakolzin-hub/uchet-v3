@@ -237,8 +237,6 @@ def build(db: Session, f: ReportFilter, plan_pl: ReportFilter | None, plan_cf: R
                                     "account_id": money, "exclude_corr_ids": money}
         if row.kind == "header":
             result.better = 0
-        elif row.kind == "indicator" and row.invert:
-            result.better = -1
         results.append(result)
         if row.code:
             by_code[row.code] = result
@@ -285,7 +283,36 @@ def build(db: Session, f: ReportFilter, plan_pl: ReportFilter | None, plan_cf: R
         except FormulaError as exc:
             result.error = str(exc)
             done.add(result.row.id)
+    _indicator_direction(results, by_code)
     return columns, results
+
+
+def _indicator_direction(results: list[FormRowResult], by_code: dict[str, FormRowResult]) -> None:
+    """Что лучше у показателя — рост или снижение (подсветка «к среднему», 27.6): как у первой строки формулы
+    («3.1 − 2.0» — как у выручки, «2.1 / 1.0» — как у себестоимости); обратный знак меняет направление."""
+    found: dict[int, int] = {}
+
+    def direction(result: FormRowResult, trail: tuple[int, ...]) -> int:
+        row = result.row
+        if row.kind != "indicator":
+            return result.better
+        if row.id in found:
+            return found[row.id]
+        value = 1
+        if row.id not in trail and row.formula:
+            try:
+                codes = [t for t in parse_formula(row.formula) if t not in OPERATORS]
+            except FormulaError:
+                codes = []
+            first = by_code.get(codes[0]) if codes else None
+            if first is not None:
+                value = direction(first, (*trail, row.id)) or 1
+        found[row.id] = -value if row.invert else value
+        return found[row.id]
+
+    for result in results:
+        if result.row.kind == "indicator":
+            result.better = direction(result, ())
 
 
 def plan_filters(db: Session, f: ReportFilter, version_id: int | None = None) -> tuple[ReportFilter, ReportFilter]:
