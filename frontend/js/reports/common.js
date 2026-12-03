@@ -23,6 +23,54 @@ export function reportFilters({ ref, scope = null, onChange, onExcel }) {
   const dateTo = el("input", { type: "date", "aria-label": "По дату", value: monthEnd });
   dateFrom.value = monthStart;
   dateTo.value = monthEnd;
+  // быстрый выбор периода (27.7): год + «весь год / квартал / месяц»; ручные даты — «свой период»
+  const MONTH_NAMES = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь",
+    "Ноябрь", "Декабрь"];
+  const thisYear = new Date().getFullYear();
+  const yearSelect = el("select", { "aria-label": "Год отчёта" },
+    ...[thisYear - 3, thisYear - 2, thisYear - 1, thisYear, thisYear + 1].map((y) => el("option", { value: y }, String(y))));
+  const periodSelect = el("select", { "aria-label": "Период отчёта" },
+    el("option", { value: "year" }, "Весь год"),
+    ...[1, 2, 3, 4].map((q) => el("option", { value: `q${q}` }, `${q} квартал`)),
+    ...MONTH_NAMES.map((m, i) => el("option", { value: `m${i + 1}` }, m)),
+    el("option", { value: "custom" }, "Свой период"));
+  const iso = (y, m, d) => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  const lastDay = (y, m) => new Date(y, m, 0).getDate();
+  function applyPeriod() {
+    const y = Number(yearSelect.value);
+    const v = periodSelect.value;
+    let from;
+    let to;
+    if (v === "year") [from, to] = [[1], [12]];
+    else if (v.startsWith("q")) {
+      const q = Number(v.slice(1));
+      [from, to] = [[q * 3 - 2], [q * 3]];
+    } else if (v.startsWith("m")) [from, to] = [[Number(v.slice(1))], [Number(v.slice(1))]];
+    else return false;
+    dateFrom.value = iso(y, from[0], 1);
+    dateTo.value = iso(y, to[0], lastDay(y, to[0]));
+    return true;
+  }
+  // по датам — какой это период (год, квартал, месяц или свой)
+  function syncPeriod() {
+    const [fy, fm, fd] = dateFrom.value.split("-").map(Number);
+    const [ty, tm, td] = dateTo.value.split("-").map(Number);
+    let value = "custom";
+    if (fy && fy === ty && fd === 1 && td === lastDay(ty, tm)) {
+      if (fm === 1 && tm === 12) value = "year";
+      else if (fm === tm) value = `m${fm}`;
+      else if (tm - fm === 2 && fm % 3 === 1) value = `q${(fm + 2) / 3}`;
+    }
+    if (fy && [...yearSelect.options].some((o) => o.value === String(fy))) yearSelect.value = String(fy);
+    periodSelect.value = value;
+  }
+  syncPeriod();
+  for (const select of [yearSelect, periodSelect]) {
+    select.addEventListener("change", () => {
+      if (applyPeriod()) onChange();
+    });
+  }
+  for (const input of [dateFrom, dateTo]) input.addEventListener("change", syncPeriod);
   const entity = el("select", { "aria-label": "Юрлицо" });
   const cfo = el("select", { "aria-label": "ЦФО" });
   const executor = el("select", { "aria-label": "ЦФУ" });
@@ -59,7 +107,7 @@ export function reportFilters({ ref, scope = null, onChange, onExcel }) {
   for (const input of [dateFrom, dateTo, entity, cfo, executor, drafts, view]) input.addEventListener("change", () => onChange());
 
   const box = el("div", { class: "filters" },
-    dateFrom, dateTo, entity, cfo, executor, view,
+    yearSelect, periodSelect, dateFrom, dateTo, entity, cfo, executor, view,
     el("label", { class: "inline check-inline" }, drafts, "с черновиками"),
     onExcel ? el("button", { type: "button", class: "secondary push-right", onclick: () => onExcel() }, "Скачать в Excel") : null,
   );
@@ -71,6 +119,7 @@ export function reportFilters({ ref, scope = null, onChange, onExcel }) {
     set({ date_from: from, date_to: to, legal_entity_id: le, cfo_id: c, executor_id: ex }) {
       if (from) dateFrom.value = from;
       if (to) dateTo.value = to;
+      syncPeriod();
       const pick = (select, value) => {
         select.value = value && [...select.options].some((o) => o.value === String(value)) ? String(value) : "";
       };
