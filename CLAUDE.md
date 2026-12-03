@@ -1170,3 +1170,8 @@
   `negative` — разрыв), долг по графикам (`debts.debt_at`); API `GET /budget-versions/{id}/model` и `.xlsx` (VIEW, не
   руководителям). Интерфейс: `js/yearmodel.js` (ссылка «Модель года» у версии; ▸/▾, «Развернуть / Свернуть всё»,
   localStorage `yearmodel.open:{org}`). Тестов 462, ui_smoke дополнен.
+- 2026-12-03 — Шаг 28.4 (ветка `etap-28-4-anomalies`, поверх `etap-28-2-last-year`), `docs/TZ.md`, раздел 36 «Детали 28.4».
+  Только интерфейс, миграций нет. `js/reports/anomalies.js`: `anomalyBar` (флажок и порог, localStorage `management.anomalies`),
+  `findAnomalies` (от 3 месяцев, среднее строки по месяцам отчёта, разница ≥ порога и ≥ 1 000 ₽ / 1 п. п., тон по `better`),
+  `anomalyList` (список, переход `notes.focus`). В `management.js` — классы `anomaly-good/bad/neutral`, ⚠ и `title` у ячейки.
+  ui_smoke дополнен. Этап 28 готов — проверка владельцем.

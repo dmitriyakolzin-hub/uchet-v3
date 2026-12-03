@@ -6,6 +6,7 @@ import { el, instruction, makeTable, openForm, toast } from "../ui.js";
 import { tableNotes } from "../notes.js";
 import { openPlanCells } from "../plancells.js";
 import { methodPlan } from "./methodplan.js";
+import { anomalyBar, anomalyList, findAnomalies, formatValue } from "./anomalies.js";
 import { compareBar, extraHtml, nestRows, openDrill, planArticle, TREE_OPTIONS } from "./common.js";
 
 const MODES = [["fact", "Факт"], ["plan", "План"], ["methods", "План по методам"], ["plan_fact", "План и факт"]];
@@ -31,6 +32,11 @@ export function managementReport({ box, ctx }) {
   const tableBox = el("div");
   // «Сравнить» и «Косты» — у факта (шаг 17.1); выручка — строка «Выручка со скидками» формы
   const bar = compareBar(() => load(), { highlight: true });
+  // аномалии от среднего (шаг 28.4) — у факта, когда в отчёте 3 месяца и больше
+  const anomalies = anomalyBar(() => load());
+  bar.node.append(anomalies.node);
+  const anomalyBox = el("div", { class: "anomaly-box" });
+  let found = new Map();
   // «План по методам» (шаг 23.2) — своя таблица на месяц
   const methodBox = el("div", { hidden: true });
   const methods = methodPlan({ box: methodBox, ctx });
@@ -39,7 +45,7 @@ export function managementReport({ box, ctx }) {
   const addArticleButton = el("button", { type: "button", class: "secondary", hidden: true, onclick: () => addArticleRow(null) },
     "+ Статья в отчёт");
   box.replaceChildren(modeTabs, hint, warning, el("div", { class: "report-tools" }, addButton, " ", addArticleButton),
-    bar.node, tableBox, methodBox);
+    bar.node, tableBox, anomalyBox, methodBox);
   const params = () => ctx.filters.params({ mode, ...(mode === "fact" ? bar.params() : {}) });
   const canEdit = () => ctx.org().permissions.includes("edit_reference");
 
@@ -245,7 +251,7 @@ export function managementReport({ box, ctx }) {
   async function load() {
     const byMethods = mode === "methods";
     methodBox.hidden = !byMethods;
-    hint.hidden = warning.hidden = tableBox.hidden = byMethods;
+    hint.hidden = warning.hidden = tableBox.hidden = anomalyBox.hidden = byMethods;
     addButton.hidden = addArticleButton.hidden = true;
     if (byMethods) {
       bar.node.hidden = true;
@@ -272,12 +278,18 @@ export function managementReport({ box, ctx }) {
       + (data.compare ? ` Синим — сравнение ${data.compare_title}: зелёный процент — лучше, красный — хуже.` : "")
       + (data.revenue ? ` «Косты» — доля к строке «${data.revenue_title || "выручка не найдена в форме"}».` : "")
       + (mode === "fact" && bar.highlight() ? " Подсветка к среднему: месяц выше среднего за период — зелёный у доходов и прибыли, "
-        + "красный у расходов; ниже — наоборот; около среднего (±5 %) — жёлтый. С «Костами» сравнивается доля в выручке." : "");
+        + "красный у расходов; ниже — наоборот; около среднего (±5 %) — жёлтый. С «Костами» сравнивается доля в выручке." : "")
+      + (mode === "fact" && anomalies.on() ? ` Аномалии (от 3 месяцев в отчёте): месяц отличается от среднего за месяц по строке `
+        + `на ${anomalies.threshold()} % и больше — жирным, со значком ⚠ и пояснением при наведении; зелёным — если это лучше, `
+        + "красным — если хуже; разница меньше 1 000 ₽ не считается. Список — под отчётом." : "");
     const parts = PARTS[mode];
     // подсветка к среднему (27.6): месяц сравнивается со средним строки за месяцы отчёта; с «Костами» — доля в выручке
     const monthKeys = data.columns.filter((c) => c.key !== "total").map((c) => c.key);
     const levelOn = mode === "fact" && bar.highlight() && monthKeys.length > 1;
-    const LEVELS = ["lvl-good", "lvl-bad", "lvl-mid"];
+    const LEVELS = ["lvl-good", "lvl-bad", "lvl-mid", "anomaly-good", "anomaly-bad", "anomaly-neutral"];
+    const fmt = formatValue(percent);
+    const monthCols = data.columns.filter((c) => c.key !== "total");
+    found = mode === "fact" && anomalies.on() ? findAnomalies(data.rows, monthCols, anomalies.threshold(), fmt) : new Map();
     const levelOf = (r, key) => {
       if (!levelOn || key === "total" || r.kind === "header" || !r.better) return "";
       const value = (k) => {
@@ -304,15 +316,21 @@ export function managementReport({ box, ctx }) {
         const cls = levelOf(r, c.getField().split("|")[0]);
         c.getElement().classList.remove(...LEVELS);
         if (cls) c.getElement().classList.add(cls);
+        const a = found.get(`${r.key}|${c.getField().split("|")[0]}`);
+        if (a) {
+          c.getElement().classList.add(`anomaly-${a.tone}`);
+          c.getElement().title = `Аномалия: ${a.note}`;
+        } else c.getElement().removeAttribute("title");
       }
       const text = v === null || v === undefined || Number(v) === 0 ? "" : r.value_format === "percent" ? percent(v) : money(v);
       if (r.drill && c.getField().endsWith("|plan") && planArticle(r.drill)) return `<span class="drill">${text || "·"}</span>`;
-      const main = text && r.drill && c.getField().endsWith("|fact") ? `<span class="drill">${text}</span>` : text;
+      const flag = text && found.has(`${r.key}|${c.getField().split("|")[0]}`) ? "⚠ " : "";
+      const main = text && r.drill && c.getField().endsWith("|fact") ? `${flag}<span class="drill">${text}</span>` : flag + text;
       if (mode !== "fact" || r.kind === "header" || r.value_format === "percent") return main;
       const colKey = c.getField().split("|")[0];
       return main + extraHtml(v, r.compare?.[colKey], r.better, data.revenue?.[colKey]);
     };
-    const sub = (c, part, title) => ({ title, field: `${c.key}|${part}`, hozAlign: "right", minWidth: 105, headerSort: false,
+    const sub = (c, part, title) => ({ title, field: `${c.key}|${part}`, hozAlign: "right", minWidth: found.size ? 125 : 105, headerSort: false,
       formatter: cellText, cssClass: part === "dev" ? "dev-cell" : c.key === "total" ? "strong" : "" });
     table.setColumns([
       { title: "Строка", field: "title", minWidth: 300, widthGrow: 3, headerSort: false, frozen: true,
@@ -336,6 +354,8 @@ export function managementReport({ box, ctx }) {
     });
     await table.setData(nestRows(rows));
     await notes.refresh();
+    anomalyBox.replaceChildren(mode === "fact" && anomalies.on() && monthCols.length >= 3
+      ? anomalyList(found, fmt, (a) => notes.focus(a.row.key, `${a.month.key}|fact`)) : "");
   }
 
   return {
