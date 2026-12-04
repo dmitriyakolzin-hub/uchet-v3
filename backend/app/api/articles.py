@@ -307,6 +307,56 @@ def add_form_row(organization_id: int, body: FormRowNew, user: CurrentUser, db: 
     return _form_out(row)
 
 
+class FormRowMove(BaseModel):
+    after_id: int | None = None  # после какой строки поставить (None — в начало формы)
+    change_sum: bool = False  # у строки-статьи: поменять, в сумму какой статьи она входит
+    into_id: int | None = None  # строка-статья, в сумму которой входит (None — ни в какую, верхний уровень)
+
+
+@router.post("/report-form-rows/{row_id}/move", response_model=FormRowOut)
+def move_form_row(row_id: int, body: FormRowMove, user: CurrentUser, db: DbSession):
+    """Перенос строки формы (docs/TZ.md, раздел 36, «Детали 28.5»): строка встаёт после выбранной; у строки-статьи можно
+    поменять родительскую статью — тогда она входит в сумму новой статьи (в справочнике статья переносится туда же).
+    Перенос запоминается кодом строки, после которой она стоит, и сохраняется при повторной загрузке справочника."""
+    row = _form_row(db, user, row_id)
+    rows = list(db.scalars(select(ReportFormRow).where(ReportFormRow.organization_id == row.organization_id)
+                           .order_by(ReportFormRow.position).with_for_update()))
+    unprocessable = status.HTTP_422_UNPROCESSABLE_CONTENT
+    after = None
+    if body.after_id is not None:
+        after = next((r for r in rows if r.id == body.after_id), None)
+        if after is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Строка формы не найдена")
+        if after.id == row.id:
+            raise HTTPException(unprocessable, detail="Строку нельзя поставить после неё самой")
+    if body.change_sum:
+        if row.kind != "article" or row.article_id is None:
+            raise HTTPException(unprocessable, detail="Входить в сумму другой статьи может только строка-статья")
+        target = None
+        if body.into_id is not None:
+            target = next((r for r in rows if r.id == body.into_id), None)
+            if target is None:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Строка формы не найдена")
+            if target.kind != "article" or target.article_id is None:
+                raise HTTPException(unprocessable, detail="Сумма считается только у строки-статьи — выберите статью")
+        article = db.get(Article, row.article_id)
+        article.parent_id = target.article_id if target else None
+        try:
+            with db.no_autoflush:
+                tree.check_tree(db, article, False)
+        except tree.ArticleError as exc:
+            raise HTTPException(unprocessable, detail=str(exc)) from None
+    rest = [r for r in rows if r.id != row.id]
+    index = rest.index(after) + 1 if after else 0
+    rest.insert(index, row)
+    for position, r in enumerate(rest, start=1):
+        r.position = position
+    above = next((r for r in reversed(rest[:index]) if r.code), None)  # заголовок без кода — ищем строку выше
+    row.after_code = above.code if above else None
+    db.commit()
+    return _form_out(row)
+
+
 @router.delete("/report-form-rows/{row_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_form_row(row_id: int, user: CurrentUser, db: DbSession):
     row = _form_row(db, user, row_id)
