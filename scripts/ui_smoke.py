@@ -734,6 +734,14 @@ with sync_playwright() as p:
     expect(d.locator("[name=article_id] option").nth(1)).to_be_attached()
     d.locator("button", has_text="Отмена").click()
     expect(page.locator(".tabulator-row", has_text="Дератизация")).to_be_visible()
+    # 28.7: у статьи «Входит в сумму статьи» подставляется по месту — после подстатьи её группа
+    page.locator(".tabulator-row", has_text="Дератизация").locator(".tabulator-cell[tabulator-field=title]").click()
+    page.locator("dialog[open] button", has_text="Переместить…").click()
+    d = page.locator("dialog[open]", has_text="Переместить:")
+    d.locator("[name=after_id]").select_option("")
+    expect(d.locator("[name=into_id]")).to_have_value("")
+    expect(d.locator("[name=change_sum]")).to_have_count(0)
+    d.locator("button", has_text="Отмена").click()
     expect(page.locator(".compare-bar:visible [aria-label='Подсветка к среднему']")).to_be_visible()  # 27.6
     # 28.4: аномалии от среднего — флажок и порог; за один месяц аномалий нет (нужно от трёх месяцев)
     expect(page.locator(".compare-bar:visible [aria-label='Порог аномалии, %']")).to_have_value("50")
