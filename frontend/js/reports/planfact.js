@@ -113,7 +113,8 @@ export function planFactReport({ box, ctx }) {
     data = await api.get(`/api/organizations/${ctx.org().id}/reports/plan-fact?${params}`);
     const noPlan = data.columns.filter((c) => c.key !== "total" && !c.version_id).map((c) => c.title.toLowerCase());
     hint.textContent = "План и факт считаются одинаково: факт — проведённые операции, план — плановые операции бюджета. "
-      + "Отклонение = факт − план; расходы — со знаком минус. Щёлкните по сумме факта — откроются операции, "
+      + "Отклонение = факт − план; расходы — со знаком минус. % — исполнение плана (факт ÷ план). Зелёным — лучше плана "
+      + "(доход выше, расход ниже), красным — хуже. Щёлкните по сумме факта — откроются операции, "
       + "по плану (или «·») — плановые операции: их можно поправить и добавить."
       + (noPlan.length ? ` Нет утверждённого плана: ${noPlan.join(", ")}.` : "");
     const money0 = (c) => {
@@ -121,12 +122,18 @@ export function planFactReport({ box, ctx }) {
       const r = c.getRow().getData();
       const [, part] = c.getField().split("|");
       const text = v === null || v === undefined || Number(v) === 0 ? "" : money(v);
+      if (part === "dev" || part === "pct") {  // 28.8: отклонение > 0 — лучше плана (расходы здесь со знаком минус)
+        const dev = Number(r[`${c.getField().split("|")[0]}|dev`] ?? 0);
+        c.getElement().classList.remove("lvl-good", "lvl-bad");
+        if (dev) c.getElement().classList.add(dev > 0 ? "lvl-good" : "lvl-bad");
+        if (part === "pct") return v === null || v === undefined ? "" : `${Number(v).toLocaleString("ru-RU", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} %`;
+      }
       if (part === "plan" && r.drill && planArticle(r.drill)) return `<span class="drill">${text || "·"}</span>`;
       return text && r.drill && part === "fact" ? `<span class="drill">${text}</span>` : text;
     };
     const sub = (c, part, title) => ({
       title, field: `${c.key}|${part}`, hozAlign: "right", minWidth: 100, headerSort: false, formatter: money0,
-      cssClass: part === "dev" ? "dev-cell" : "",
+      cssClass: part === "dev" || part === "pct" ? "dev-cell" : "",
     });
     table.setColumns([
       { title: "Статья", field: "title", minWidth: 240, widthGrow: 3, headerSort: false, frozen: true,
@@ -137,8 +144,7 @@ export function planFactReport({ box, ctx }) {
       ...data.columns.map((c) => ({
         title: c.key === "total" ? "Итого" : c.title,
         columns: [sub(c, "plan", "План"), sub(c, "fact", "Факт"), sub(c, "dev", "Откл."),
-          ...(c.key === "total" ? [{ title: "%", field: "total|pct", hozAlign: "right", width: 70, headerSort: false,
-            formatter: (cell) => (cell.getValue() === null || cell.getValue() === undefined ? "" : `${String(cell.getValue()).replace(".", ",")}%`) }] : [])],
+          { ...sub(c, "pct", "%"), minWidth: 70 }],
       })),
     ]);
     const rows = data.rows.map((r) => {

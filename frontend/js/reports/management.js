@@ -10,7 +10,7 @@ import { anomalyBar, anomalyList, findAnomalies, formatValue } from "./anomalies
 import { compareBar, extraHtml, nestRows, openDrill, planArticle, TREE_OPTIONS } from "./common.js";
 
 const MODES = [["fact", "Факт"], ["plan", "План"], ["methods", "План по методам"], ["plan_fact", "План и факт"]];
-const PARTS = { fact: [["fact", "Факт"]], plan: [["plan", "План"]], plan_fact: [["plan", "План"], ["fact", "Факт"], ["dev", "Откл."]] };
+const PARTS = { fact: [["fact", "Факт"]], plan: [["plan", "План"]], plan_fact: [["plan", "План"], ["fact", "Факт"], ["dev", "Откл."], ["pct", "%"]] };
 
 // доля → «25,3 %» (27.1)
 function percent(value) {
@@ -63,7 +63,7 @@ export function managementReport({ box, ctx }) {
     },
   });
 
-  const PART_TITLES = { plan: "план", fact: "факт", dev: "откл." };
+  const PART_TITLES = { plan: "план", fact: "факт", dev: "откл.", pct: "% исполнения" };
   const notes = tableNotes(table, { report: "management", ctx, rowTitle: (r) => `${r.code ?? ""} ${r.title}`.trim(),
     columnTitle: (field) => {
       const [colKey, part] = field.split("|");
@@ -327,6 +327,8 @@ export function managementReport({ box, ctx }) {
         + "добавить строку, например фудкост = 2.1 ÷ 1.0 в процентах)" : "")
       + ". Щёлкните по сумме факта статьи — откроются проводки, по плану (или «·») — плановые операции."
       + (data.compare ? ` Синим — сравнение ${data.compare_title}: зелёный процент — лучше, красный — хуже.` : "")
+      + (mode === "plan_fact" ? " % — исполнение плана (факт ÷ план). Откл. и % зелёным — лучше плана (доход и прибыль выше, "
+        + "расход ниже), красным — хуже." : "")
       + (data.revenue ? ` «Косты» — доля к строке «${data.revenue_title || "выручка не найдена в форме"}».` : "")
       + (mode === "fact" && bar.highlight() ? " Подсветка к среднему: месяц выше среднего за период — зелёный у доходов и прибыли, "
         + "красный у расходов; ниже — наоборот; около среднего (±5 %) — жёлтый. С «Костами» сравнивается доля в выручке." : "")
@@ -360,9 +362,22 @@ export function managementReport({ box, ctx }) {
       if (Math.abs(diff) <= 0.05) return "lvl-mid";
       return (diff > 0) === (r.better > 0) ? "lvl-good" : "lvl-bad";
     };
+    // план и факт (28.8): отклонение и % исполнения — зелёные, если лучше плана (доход выше, расход ниже), красные — если хуже
+    const planTone = (r, key) => {
+      const dev = Number(r.values?.[key]?.dev ?? 0);
+      if (r.kind === "header" || !r.better || !dev) return "";
+      return (dev > 0) === (r.better > 0) ? "lvl-good" : "lvl-bad";
+    };
     const cellText = (c) => {
       const v = c.getValue();
       const r = c.getRow().getData();
+      const [colKey0, part0] = c.getField().split("|");
+      if (part0 === "dev" || part0 === "pct") {
+        c.getElement().classList.remove("lvl-good", "lvl-bad");
+        const tone = planTone(r, colKey0);
+        if (tone) c.getElement().classList.add(tone);
+        if (part0 === "pct") return v === null || v === undefined ? "" : `${Number(v).toLocaleString("ru-RU", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} %`;
+      }
       if (c.getField().endsWith("|fact")) {
         const cls = levelOf(r, c.getField().split("|")[0]);
         c.getElement().classList.remove(...LEVELS);
@@ -382,7 +397,8 @@ export function managementReport({ box, ctx }) {
       return main + extraHtml(v, r.compare?.[colKey], r.better, data.revenue?.[colKey]);
     };
     const sub = (c, part, title) => ({ title, field: `${c.key}|${part}`, hozAlign: "right", minWidth: found.size ? 125 : 105, headerSort: false,
-      formatter: cellText, cssClass: part === "dev" ? "dev-cell" : c.key === "total" ? "strong" : "" });
+      formatter: cellText, cssClass: part === "dev" || part === "pct" ? "dev-cell" : c.key === "total" ? "strong" : "",
+      ...(part === "pct" ? { minWidth: 70 } : {}) });
     table.setColumns([
       { title: "Строка", field: "title", minWidth: 300, widthGrow: 3, headerSort: false, frozen: true,
         formatter: (c) => {
@@ -400,7 +416,12 @@ export function managementReport({ box, ctx }) {
     ]);
     const rows = data.rows.map((r) => {
       const flat = { ...r, level: r.level };
-      for (const [key, v] of Object.entries(r.values)) for (const [part, x] of Object.entries(v)) flat[`${key}|${part}`] = x;
+      for (const [key, v] of Object.entries(r.values)) {
+        for (const [part, x] of Object.entries(v)) flat[`${key}|${part}`] = x;
+        const plan = Number(v.plan ?? 0);
+        flat[`${key}|pct`] = mode === "plan_fact" && plan && r.kind !== "header" && r.value_format !== "percent"
+          ? Math.round((Number(v.fact ?? 0) / plan) * 1000) / 10 : null;
+      }
       return flat;
     });
     await table.setData(nestRows(rows));

@@ -1093,6 +1093,10 @@ with sync_playwright() as p:
     d.locator("button", has_text="Закрыть").click()
     rent.locator(".tabulator-cell[tabulator-field='2027-01|fact']").click()  # факт — ноль, расшифровки нет
     expect(page.locator("dialog[open]")).to_have_count(0)
+    # шаг 28.8: % исполнения по месяцу; расход ниже плана — зелёным
+    expect(rent.locator(".tabulator-cell[tabulator-field='2027-01|pct']")).to_have_text("0,0 %")
+    expect(rent.locator(".tabulator-cell[tabulator-field='2027-01|dev']")).to_have_class(re.compile("lvl-good"))
+    expect(rent.locator(".tabulator-cell[tabulator-field='2027-01|pct']")).to_have_class(re.compile("lvl-good"))
     # «План по методам» (шаг 23.2): месяц и версия, колонки методов, ИТОГ, бюджет
     page.click("button.tab:has-text('Управленческий')")
     page.click("button.tab:has-text('План по методам')")
