@@ -332,8 +332,12 @@ def apply(db: Session, organization_id: int, rows: list[Row]) -> ApplyResult:
                     creating, outcome = True, "created"
                 with db.no_autoflush:  # статья пишется в базу только целиком
                     article.name, article.code, article.sort_order = r.name, r.code + ".", order[r.code]
-                    article.parent_id = parent.id if parent else None
-                    if parent is None:
+                    # статью перенесли в другую группу вручную (28.5) — при повторной загрузке перенос сохраняется
+                    manual = (outcome == "updated" and article.parent_id is not None
+                              and (parent is None or article.parent_id != parent.id))
+                    if not manual:
+                        article.parent_id = parent.id if parent else None
+                    if parent is None and not manual:
                         rule = rule_for(r.code, r.note)
                         if rule is not None:
                             article.is_cash_flow = rule.flow is not None
@@ -371,27 +375,32 @@ def save_form(db: Session, organization_id: int, rows: list[Row], created: dict[
     file_codes = {r.code for r in rows if r.code}
     added = [r for r in added if not r.code or r.code not in file_codes]  # код занят строкой файла — своя строка уходит
     codes = file_codes | {r.code for r in added if r.code}
-    after: dict[str | None, list[ReportFormRow]] = {}
+    after: dict[str | None, list] = {}
     for r in added:  # ключ: код строки, после которой стоит; "" — в начале формы; None — строки больше нет
         key = "" if r.after_code is None else (r.after_code if r.after_code in codes and r.after_code != r.code else None)
         after.setdefault(key, []).append(r)
+    # строки файла, перенесённые в отчёте (28.5), встают после своей строки, а не на место в файле
+    moved = {r.code: r.after_code for r in old.values() if r.after_code and r.after_code in codes and r.after_code != r.code}
+    for r in rows:
+        if r.code in moved:
+            after.setdefault(moved[r.code], []).append(r)
     ordered: list = []
     placed: set[int] = set()
 
     def place(item) -> None:
         ordered.append(item)
-        if isinstance(item, ReportFormRow):
-            placed.add(item.id)
+        placed.add(id(item))
         for x in after.get(item.code, []) if item.code else []:
-            if x.id not in placed:
+            if id(x) not in placed:
                 place(x)
 
     for x in after.get("", []):
         place(x)
     for r in rows:
-        place(r)
-    for x in [*after.get(None, []), *added]:  # строки, которой больше нет (или по кругу), — в конец
-        if x.id not in placed:
+        if r.code not in moved:
+            place(r)
+    for x in [*after.get(None, []), *added, *rows]:  # строки, которой больше нет (или по кругу), — в конец
+        if id(x) not in placed:
             place(x)
     for position, r in enumerate(ordered, start=1):
         if isinstance(r, ReportFormRow):
@@ -413,6 +422,7 @@ def save_form(db: Session, organization_id: int, rows: list[Row], created: dict[
             value_format=kept.value_format if same else "money",
             cumulative=kept.cumulative if same else False,
             opening=kept.opening if same else 0, opening_from=kept.opening_from if same else None,
+            after_code=moved.get(r.code),
         ))
     db.flush()
 

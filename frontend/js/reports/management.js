@@ -216,12 +216,46 @@ export function managementReport({ box, ctx }) {
     });
   }
 
+  // Перенос строки (28.5): место в отчёте и, у статьи, — в сумму какой статьи она входит (в справочнике статья
+  // переносится туда же). Сохраняется при повторной загрузке справочника.
+  function moveRow(r) {
+    const rows = (data?.rows ?? []).filter((x) => x.id !== r.id);
+    const label = (x) => `${x.code ?? ""} ${x.title}`.trim();
+    const article = r.kind === "article";
+    const parentRow = rows.find((x) => x.key === r.parent);
+    openForm({
+      title: `Переместить: ${label(r)}`,
+      fields: [
+        { name: "after_id", label: "Поставить после строки", type: "select",
+          options: [["", "— в начало отчёта —"], ...rows.map((x) => [String(x.id), label(x)])] },
+        ...(article ? [
+          { name: "change_sum", label: "Поменять, в сумму какой статьи входит", type: "checkbox" },
+          { name: "into_id", label: "Входит в сумму статьи", type: "select",
+            hint: "Статья переносится и в справочнике статей; её суммы входят в выбранную статью и в формулы с ней. "
+              + "Чтобы строка показывалась внутри статьи, поставьте её ниже этой статьи.",
+            options: [["", "— не входит (верхний уровень) —"],
+              ...rows.filter((x) => x.kind === "article").map((x) => [String(x.id), label(x)])] },
+        ] : []),
+      ],
+      values: { after_id: (() => { const i = data.rows.indexOf(r); return i > 0 ? String(data.rows[i - 1].id) : ""; })(),
+        change_sum: false, into_id: parentRow ? String(parentRow.id) : "" },
+      onSubmit: async (v) => {
+        const body = { after_id: v.after_id ? Number(v.after_id) : null };
+        if (article && v.change_sum) Object.assign(body, { change_sum: true, into_id: v.into_id ? Number(v.into_id) : null });
+        await api.post(`/api/report-form-rows/${r.id}/move`, body);
+        toast("Строка перемещена");
+        await load();
+      },
+    });
+  }
+
   function editRow(r) {
     const indicator = r.kind === "indicator";
     let dialog = null;
     const extra = el("div", { class: "form-actions" },
       el("button", { type: "button", class: "secondary", onclick: () => { dialog?.close(); addRow(r); } },
         "+ Свой показатель после этой строки"),
+      el("button", { type: "button", class: "secondary", onclick: () => { dialog?.close(); moveRow(r); } }, "Переместить…"),
       ...(r.added ? [el("button", { type: "button", class: "danger", onclick: async () => {
         if (!window.confirm(r.kind === "article" ? `Убрать статью «${r.title}» из отчёта? Проводки не меняются.` : `Удалить показатель «${r.title}»?`)) return;
         await api.delete(`/api/report-form-rows/${r.id}`);

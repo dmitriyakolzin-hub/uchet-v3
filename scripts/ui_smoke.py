@@ -716,6 +716,13 @@ with sync_playwright() as p:
     own = page.locator(".tabulator-row", has_text="Доля прибыли")
     expect(own).to_contain_text("(%)")
     expect(own).to_contain_text("= 3.2 / 1.0")
+    # 28.5: перенос строки — в начало отчёта
+    own.locator(".tabulator-cell[tabulator-field=title]").click()
+    page.locator("dialog[open] button", has_text="Переместить…").click()
+    d = page.locator("dialog[open]", has_text="Переместить: 9.9")
+    d.locator("[name=after_id]").select_option("")
+    d.locator("button[type=submit]").click()
+    expect(page.locator(".tabulator-row").first).to_contain_text("Доля прибыли")
     own.locator(".tabulator-cell[tabulator-field=title]").click()
     page.once("dialog", lambda dlg: dlg.accept())
     page.locator("dialog[open] button", has_text="Удалить показатель").click()
