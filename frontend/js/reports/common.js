@@ -1,6 +1,6 @@
 // Общее для отчётов: панель фильтров и расшифровка цифры до проводок.
 import { api } from "../api.js";
-import { date, money, monthBounds, sumMoney } from "../format.js";
+import { date, money, monthBounds, sumMoney, yearBounds } from "../format.js";
 import { openOperation } from "../opform.js";
 import { el, makeTable, toast } from "../ui.js";
 
@@ -65,6 +65,8 @@ export function reportFilters({ ref, scope = null, onChange, onExcel }) {
     periodSelect.value = value;
   }
   syncPeriod();
+  let touched = false;  // период выбирал пользователь — «Управленческий» его не меняет на год
+  for (const node of [yearSelect, periodSelect, dateFrom, dateTo]) node.addEventListener("change", () => { touched = true; });
   for (const select of [yearSelect, periodSelect]) {
     select.addEventListener("change", () => {
       if (applyPeriod()) onChange();
@@ -116,7 +118,14 @@ export function reportFilters({ ref, scope = null, onChange, onExcel }) {
     box,
     setRef(r, branchRoot = null) { fillLists(r, branchRoot); },
     // поставить фильтры (переход к примечанию): период, юрлицо, ЦФО, ЦФУ; корень ветки руководителя — «вся ветка»
+    // «Управленческий» открывается за весь текущий год, если период ещё не выбирали
+    defaultYear() {
+      if (touched) return;
+      [dateFrom.value, dateTo.value] = yearBounds();
+      syncPeriod();
+    },
     set({ date_from: from, date_to: to, legal_entity_id: le, cfo_id: c, executor_id: ex }) {
+      touched = true;
       if (from) dateFrom.value = from;
       if (to) dateTo.value = to;
       syncPeriod();
