@@ -119,6 +119,7 @@ export async function renderReports(view) {
       el("button", { type: "button", class: `tab${k === key ? " active" : ""}`, onclick: () => open(k) }, r.title)));
     const reportBox = el("div");
     box.replaceChildren(reportBox);
+    if (key === "management") filters.defaultYear();
     report = REPORTS[key].make({ box: reportBox, ctx });
     await report.ready;
     prepare?.(report);

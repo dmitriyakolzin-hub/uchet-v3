@@ -701,6 +701,7 @@ with sync_playwright() as p:
     page.locator("[aria-label='ЦФО']:visible").select_option("")
     # Управленческий: строки загруженной формы; формула 3.2 ссылается на строки, которых в форме нет — правим
     page.click("button.tab:has-text('Управленческий')")
+    expect(page.locator("[aria-label='Период отчёта']:visible")).to_have_value("year")  # период не меняли — весь год
     profit = page.locator(".tabulator-row", has_text="Операционная прибыль")
     expect(profit).to_contain_text("нет строки с кодом")
     profit.locator(".tabulator-cell[tabulator-field=title]").click()
@@ -747,8 +748,9 @@ with sync_playwright() as p:
     # Баланс: актив = пассив, деньги и уставный капитал; дебиторка раскрывается по контрагентам
     page.click("button.tab:has-text('Баланс')")
     expect(page.locator(".tabulator-row", has_text="Денежные средства")).to_contain_text("8 499,50")
-    assets = page.locator(".tabulator-row", has_text="Итого актив").inner_text().split()[-2:]
-    passive = page.locator(".tabulator-row", has_text="Итого пассив").inner_text().split()[-2:]
+    # суммы колонок без подписи строки (за год колонка «на начало» может быть пустой)
+    assets = page.locator(".tabulator-row", has_text="Итого актив").inner_text().replace("Итого актив", "").split()
+    passive = page.locator(".tabulator-row", has_text="Итого пассив").inner_text().replace("Итого пассив", "").split()
     assert assets == passive, (assets, passive)
     page.locator(".tabulator-row", has_text="Авансы, выданные поставщикам").locator(".drill").last.click()
     d = page.locator("dialog[open]", has_text="Авансы, выданные поставщикам")
@@ -1842,6 +1844,8 @@ with sync_playwright() as p:
     login(page, "emp", "emp-password-1")
     expect(page.locator("#nav a")).to_have_count(4)  # журнал, календарь, имущество, смена пароля
     expect(page.locator("#nav a.active")).to_have_text("Журнал операций")
+    expect(page.locator("[aria-label='С даты']")).to_have_value(f"{TODAY.year}-01-01")  # по умолчанию — весь год
+    expect(page.locator("[aria-label='По дату']")).to_have_value(f"{TODAY.year}-12-31")
     expect(page.locator(".notes-button")).to_be_hidden()
     expect(page.locator("text=Новая операция")).to_be_visible()
     expect(page.locator(".tabulator-row")).to_have_count(0)

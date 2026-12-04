@@ -2,7 +2,7 @@
 import { api } from "../api.js";
 import { articleIndex } from "../articles.js";
 import { openBulkEdit } from "../bulkedit.js";
-import { date, isoDate, money, monthBounds, sumMoney } from "../format.js";
+import { date, isoDate, money, sumMoney, yearBounds } from "../format.js";
 import { notesButton, setPendingNote } from "../notes.js";
 import { openOperation } from "../opform.js";
 import { multiSelect } from "../multiselect.js";
@@ -10,7 +10,7 @@ import { el, makeTable, toast } from "../ui.js";
 import { openTransfers } from "../transfers.js";
 
 const ORG_KEY = "uchet3_org";
-const LIMIT = 500;
+const LIMIT = 1000;  // больше сервер не отдаёт — за год операций бывает больше, тогда «уточните фильтр»
 const STATUSES = [["", "Все статусы"], ["draft", "Черновики"], ["posted", "Проведённые"], ["cancelled", "Аннулированные"]];
 const STATUS_TITLES = { draft: "Черновик", posted: "Проведена", cancelled: "Аннулирована" };
 const BULK = [
@@ -70,7 +70,7 @@ export async function renderJournal(view) {
   }
   let org = orgs.find((o) => String(o.id) === recall(ORG_KEY)) ?? orgs[0];
   let ref = await loadReferences(org.id);
-  const [monthStart, monthEnd] = monthBounds();
+  const [periodStart, periodEnd] = yearBounds();  // по умолчанию — весь текущий год
 
   // --- Фильтры ---
   const orgSelect = el("select", { class: "inline-select", "aria-label": "Организация" },
@@ -88,8 +88,8 @@ export async function renderJournal(view) {
     counterparty_id: multiSelect({ label: "Контрагенты", allLabel: "Все контрагенты", onChange: () => load() }),
     article_id: multiSelect({ label: "Статьи", allLabel: "Все статьи", onChange: () => load() }),
   };
-  f.date_from.value = monthStart;
-  f.date_to.value = monthEnd;
+  f.date_from.value = periodStart;
+  f.date_to.value = periodEnd;
 
   // в списках фильтров — только значения, которые есть у операций, отобранных остальными фильтрами
   // (facets с сервера; пока их нет — все значения справочника)
