@@ -25,7 +25,7 @@ from app.models import (
     Unit,
     Warehouse,
 )
-from app.services import journal, purchase_report, purchases, report_xlsx, suppliers
+from app.services import journal, purchase_report, purchases, report_xlsx, supplier_match, suppliers
 from app.services.excel_import import XLSX_TYPE, ExcelError
 from app.services.report_xlsx import XlsxColumn
 
@@ -136,6 +136,19 @@ def _editor(db, user, organization_id: int):
     org = get_organization_for(db, user, organization_id, Perm.POST)
     forbid_scoped(db, user, organization_id)
     return org
+
+
+@router.get("/organizations/{organization_id}/purchase-receipts/supplier-match.xlsx")
+def supplier_match_xlsx(organization_id: int, user: CurrentUser, db: DbSession, legal_entity_id: int | None = None):
+    """Сопоставление поставщиков (docs/TZ.md, раздел 37, «Детали 29.5»): поставщики из накладных и из оплат."""
+    _editor(db, user, organization_id)
+    if legal_entity_id:
+        entity = db.get(LegalEntity, legal_entity_id)
+        if entity is None or entity.organization_id != organization_id:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Юрлицо не найдено")
+    raw = supplier_match.workbook(supplier_match.collect(db, organization_id, legal_entity_id))
+    return Response(raw, media_type=XLSX_TYPE,
+                    headers={"Content-Disposition": 'attachment; filename="supplier_match.xlsx"'})
 
 
 @router.get("/organizations/{organization_id}/purchase-receipts/accounts", response_model=list[AccountOption])

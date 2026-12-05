@@ -1595,6 +1595,10 @@ with sync_playwright() as p:
     expect(d.locator("tr", has_text="Мука пшеничная")).to_contain_text("28,50")  # цена за кг, а не за мешок
     page.screenshot(path=f"{OUT}/29_purchases.png", full_page=True)
     d.locator("button", has_text="Закрыть").click()
+    # шаг 29.5: выгрузка сопоставления поставщиков
+    with page.expect_download() as dl:
+        page.click("button:has-text('Сопоставление поставщиков (Excel)')")
+    assert dl.value.suggested_filename.endswith(".xlsx")
     # шаг 29.2: «Товары» — цены по месяцам, карточка товара с графиком
     page.locator(".tabs button", has_text="Товары").click()
     row = page.locator(".tabulator-row", has_text="Мука пшеничная")
