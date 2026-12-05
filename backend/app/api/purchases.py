@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from starlette.concurrency import run_in_threadpool
@@ -25,8 +25,9 @@ from app.models import (
     Unit,
     Warehouse,
 )
-from app.services import journal, purchases, suppliers
-from app.services.excel_import import ExcelError
+from app.services import journal, purchase_report, purchases, report_xlsx, suppliers
+from app.services.excel_import import XLSX_TYPE, ExcelError
+from app.services.report_xlsx import XlsxColumn
 
 router = APIRouter(prefix="/api", tags=["Закупки"])
 
@@ -298,3 +299,184 @@ def delete_receipt(receipt_id: int, user: CurrentUser, db: DbSession):
     except journal.JournalError as exc:
         db.rollback()
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+
+
+# --- «Закупки → Товары» (docs/TZ.md, раздел 37, «Детали 29.2») ---
+
+
+class CellOut(BaseModel):
+    quantity: Decimal
+    amount: Decimal
+    price: Decimal | None
+    base: Decimal | None
+    dev: Decimal | None
+    anomaly: bool
+
+
+class ItemRowOut(BaseModel):
+    key: str
+    parent: str | None
+    kind: str
+    name: str
+    article: str
+    unit: str
+    nomenclature_id: int | None
+    counterparty_id: int | None
+    quantity: Decimal | None
+    amount: Decimal
+    avg_price: Decimal | None
+    min_price: Decimal | None
+    max_price: Decimal | None
+    last_price: Decimal | None
+    last_date: dt.date | None
+    receipts: int
+    suppliers: int
+    supplier: str
+    months: dict[str, CellOut]
+
+
+class ItemsOut(BaseModel):
+    months: list[str]
+    rows: list[ItemRowOut]
+    amount: Decimal
+    lines: int
+
+
+class DetailLineOut(BaseModel):
+    receipt_id: int
+    number: str
+    doc_date: dt.date
+    counterparty_name: str
+    warehouse_name: str
+    quantity: Decimal
+    price: Decimal | None
+    amount: Decimal
+    base: Decimal | None
+    dev: Decimal | None
+    anomaly: bool
+
+
+class ItemDetailOut(BaseModel):
+    nomenclature_id: int
+    name: str
+    article: str
+    unit: str
+    months: list[str]
+    total: ItemRowOut
+    suppliers: list[ItemRowOut]
+    lines: list[DetailLineOut]
+
+
+def _report_filter(db, user, organization_id: int, date_from: dt.date | None, date_to: dt.date | None,
+                   legal_entity_id: int | None, counterparty_id: int | None, warehouse_id: int | None,
+                   q: str) -> purchase_report.Filter:
+    _viewer(db, user, organization_id)
+    today = dt.date.today()
+    date_from = date_from or today.replace(month=1, day=1)
+    date_to = date_to or today.replace(month=12, day=31)
+    if date_to < date_from:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Конец периода раньше начала")
+    if (date_to.year - date_from.year) * 12 + date_to.month - date_from.month >= 36:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Период — не больше 36 месяцев")
+    return purchase_report.Filter(organization_id, date_from, date_to, legal_entity_id, counterparty_id, warehouse_id,
+                                  q=q)
+
+
+def _row_out(r: purchase_report.Row) -> ItemRowOut:
+    return ItemRowOut(**{**r.__dict__, "months": {m: CellOut(**c.__dict__) for m, c in r.months.items()}})
+
+
+GroupParam = Annotated[str, Query(pattern="^(item|supplier|warehouse)$")]
+# порог аномалии цены, % (шаг 29.3; по умолчанию 15)
+ThresholdParam = Annotated[Decimal, Query(gt=0, le=1000)]
+
+
+@router.get("/organizations/{organization_id}/purchases/items", response_model=ItemsOut)
+def purchase_items(organization_id: int, user: CurrentUser, db: DbSession, date_from: dt.date | None = None,
+                   date_to: dt.date | None = None, legal_entity_id: int | None = None,
+                   counterparty_id: int | None = None, warehouse_id: int | None = None, q: str = "",
+                   group: GroupParam = "item", threshold: ThresholdParam = purchase_report.DEFAULT_THRESHOLD):
+    f = _report_filter(db, user, organization_id, date_from, date_to, legal_entity_id, counterparty_id, warehouse_id, q)
+    result = purchase_report.items(db, f, group, threshold)
+    return ItemsOut(months=result.months, rows=[_row_out(r) for r in result.rows], amount=result.amount,
+                    lines=result.lines)
+
+
+@router.get("/organizations/{organization_id}/purchases/items.xlsx")
+def purchase_items_xlsx(organization_id: int, user: CurrentUser, db: DbSession, date_from: dt.date | None = None,
+                        date_to: dt.date | None = None, legal_entity_id: int | None = None,
+                        counterparty_id: int | None = None, warehouse_id: int | None = None, q: str = "",
+                        group: GroupParam = "item", value: Annotated[str, Query(pattern="^(price|quantity|amount)$")] = "price"):
+    f = _report_filter(db, user, organization_id, date_from, date_to, legal_entity_id, counterparty_id, warehouse_id, q)
+    result = purchase_report.items(db, f, group)
+    titles = {"price": "цена", "quantity": "кол-во", "amount": "сумма"}
+    columns = [XlsxColumn("Товар / поставщик", 44), XlsxColumn("Код", 10), XlsxColumn("Ед.", 6),
+               XlsxColumn("Количество", 14, quantity=True), XlsxColumn("Сумма", 16, money=True),
+               XlsxColumn("Средняя цена", 14, money=True), XlsxColumn("Мин. цена", 12, money=True),
+               XlsxColumn("Макс. цена", 12, money=True), XlsxColumn("Последняя цена", 14, money=True),
+               *[XlsxColumn(f"{m[5:7]}.{m[:4]} {titles[value]}", 13, money=value != "quantity",
+                            quantity=value == "quantity") for m in result.months]]
+    def cell(r, m):
+        c = r.months.get(m)
+        return None if c is None else c.price if value == "price" else c.quantity if value == "quantity" else c.amount
+    rows = [(1 if r.parent else 0, [r.name, r.article, r.unit, r.quantity, r.amount, r.avg_price, r.min_price,
+                                    r.max_price, r.last_price, *[cell(r, m) for m in result.months]], not r.parent)
+            for r in result.rows]
+    raw = report_xlsx.build("Закупки: товары", f"{f.date_from:%d.%m.%Y} — {f.date_to:%d.%m.%Y}", columns, rows,
+                            ["Итого", "", "", None, result.amount, *[None] * (4 + len(result.months))])
+    return Response(raw, media_type=XLSX_TYPE, headers={"Content-Disposition": 'attachment; filename="purchases.xlsx"'})
+
+
+@router.get("/organizations/{organization_id}/purchases/items/{nomenclature_id}", response_model=ItemDetailOut)
+def purchase_item(organization_id: int, nomenclature_id: int, user: CurrentUser, db: DbSession,
+                  date_from: dt.date | None = None, date_to: dt.date | None = None,
+                  legal_entity_id: int | None = None, warehouse_id: int | None = None,
+                  threshold: ThresholdParam = purchase_report.DEFAULT_THRESHOLD):
+    f = _report_filter(db, user, organization_id, date_from, date_to, legal_entity_id, None, warehouse_id, "")
+    item = db.get(Nomenclature, nomenclature_id)
+    if item is None or item.organization_id != organization_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Товар не найден")
+    d = purchase_report.item_detail(db, f, nomenclature_id, threshold)
+    return ItemDetailOut(nomenclature_id=d.nomenclature_id, name=d.name, article=d.article, unit=d.unit,
+                         months=d.months, total=_row_out(d.total),
+                         suppliers=[_row_out(r) for r in d.suppliers],
+                         lines=[DetailLineOut(**x) for x in d.lines])
+
+
+# --- Аномалии цен (docs/TZ.md, раздел 37, «Детали 29.3») ---
+
+
+class AnomalyOut(BaseModel):
+    receipt_id: int
+    number: str
+    doc_date: dt.date
+    counterparty_id: int
+    counterparty_name: str
+    nomenclature_id: int
+    name: str
+    article: str
+    unit: str
+    quantity: Decimal
+    price: Decimal
+    base: Decimal
+    dev: Decimal
+    overpay: Decimal
+
+
+class AnomaliesOut(BaseModel):
+    anomalies: list[AnomalyOut]
+    threshold: Decimal
+    overpay: Decimal  # итог переплат (только рост цены)
+    savings: Decimal  # итог экономии (снижение цены), со знаком минус
+
+
+@router.get("/organizations/{organization_id}/purchases/anomalies", response_model=AnomaliesOut)
+def purchase_anomalies(organization_id: int, user: CurrentUser, db: DbSession, date_from: dt.date | None = None,
+                       date_to: dt.date | None = None, legal_entity_id: int | None = None,
+                       counterparty_id: int | None = None, warehouse_id: int | None = None, q: str = "",
+                       threshold: ThresholdParam = purchase_report.DEFAULT_THRESHOLD):
+    f = _report_filter(db, user, organization_id, date_from, date_to, legal_entity_id, counterparty_id, warehouse_id, q)
+    found = purchase_report.anomalies(db, f, threshold)
+    return AnomaliesOut(anomalies=[AnomalyOut(**a.__dict__) for a in found], threshold=threshold,
+                        overpay=sum((a.overpay for a in found if a.overpay > 0), Decimal("0")),
+                        savings=sum((a.overpay for a in found if a.overpay < 0), Decimal("0")))

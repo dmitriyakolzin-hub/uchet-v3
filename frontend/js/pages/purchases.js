@@ -32,7 +32,7 @@ export async function renderPurchases(view) {
     el("div", { class: "page-head" }, el("h1", {}, "Закупки"), el("label", { class: "inline" }, "Организация ", orgSelect)),
     tabsBox, body);
 
-  const TABS = [["receipts", "Накладные", renderReceipts]];
+  const TABS = [["receipts", "Накладные", renderReceipts], ["items", "Товары", renderItems], ["anomalies", "Аномалии цен", renderAnomalies]];
   let current = recall("purchases.tab") ?? "receipts";
   if (!TABS.some(([key]) => key === current)) current = "receipts";
   function show() {
@@ -164,6 +164,300 @@ async function openReceipt(id, canDelete, onChanged) {
     }
   });
   dialog.showModal();
+}
+
+// --- Товары: цены, количество и суммы по месяцам (docs/TZ.md, раздел 37, «Детали 29.2») ---
+
+const GROUPS = [["item", "Товар → поставщики"], ["supplier", "Поставщик → товары"], ["warehouse", "Склад → товары"]];
+const METRICS = [["price", "Цена"], ["quantity", "Количество"], ["amount", "Сумма"]];
+const shortMonth = (m) => `${m.slice(5, 7)}.${m.slice(2, 4)}`;
+const num = (v) => (v == null ? null : Number(v));
+
+const THRESHOLD_KEY = "purchases.threshold";
+function thresholdInput(onChange) {
+  const input = el("input", { type: "number", min: 1, max: 1000, step: 1, class: "short", value: recall(THRESHOLD_KEY) ?? 15,
+    title: "Цена отличается от средней за три предыдущих месяца не меньше чем на столько процентов" });
+  input.addEventListener("change", () => {
+    if (!(Number(input.value) > 0)) input.value = 15;
+    remember(THRESHOLD_KEY, input.value);
+    onChange();
+  });
+  return input;
+}
+const signed = (dev) => `${Number(dev) > 0 ? "+" : ""}${String(dev).replace(".", ",")} %`;
+
+function nest(rows) {
+  const byKey = new Map(rows.map((r) => [r.key, r]));
+  const roots = [];
+  for (const r of rows) {
+    const parent = r.parent ? byKey.get(r.parent) : null;
+    if (parent) (parent._children ??= []).push(r);
+    else roots.push(r);
+  }
+  return roots;
+}
+
+async function renderItems(box, org) {
+  const [from, to] = yearBounds();
+  const state = {
+    group: recall("purchases.items.group") ?? "item",
+    metric: recall("purchases.items.metric") ?? "price",
+  };
+  const fromInput = el("input", { type: "date", value: from });
+  const toInput = el("input", { type: "date", value: to });
+  const search = el("input", { type: "search", placeholder: "Товар или код" });
+  const group = el("select", { "aria-label": "Группировка" },
+    ...GROUPS.map(([k, t]) => el("option", { value: k, selected: k === state.group }, t)));
+  const metric = el("select", { "aria-label": "По месяцам" },
+    ...METRICS.map(([k, t]) => el("option", { value: k, selected: k === state.metric }, t)));
+  const summary = el("p", { class: "muted" });
+  const tableBox = el("div");
+  const xlsx = el("button", { type: "button", class: "secondary" }, "В Excel");
+  const threshold = thresholdInput(() => load());
+  box.replaceChildren(
+    instruction(
+      "Строки приходных накладных по товарам: количество, сумма и цены за период и по месяцам. Цена — за единицу "
+      + "товара (сумма ÷ количество), средняя — сумма ÷ количество по строкам с суммой: строки с нулевой суммой идут "
+      + "только в количество.",
+      el("br"),
+      "Если товар покупался у нескольких поставщиков, строку можно раскрыть — цены каждого поставщика. Группировка "
+      + "«Поставщик → товары» и «Склад → товары» показывает сумму группы и товары внутри. Щелчок по товару — график цены "
+      + "по месяцам и все его накладные.",
+      el("br"),
+      "Цена месяца сравнивается со средней ценой товара за три предыдущих месяца: отличие не меньше порога — ячейка "
+      + "красная (дороже) или зелёная (дешевле), наведите — подробности. Порог меняется в поле «Порог, %»."),
+    el("div", { class: "filters" },
+      el("label", {}, "с ", fromInput), el("label", {}, "по ", toInput), search,
+      el("label", {}, "Группировка ", group), el("label", {}, "По месяцам ", metric),
+      el("label", {}, "Порог, % ", threshold), xlsx),
+    summary, tableBox);
+
+  let data = null;
+  let table = null;
+  let token = 0;
+  const params = () => new URLSearchParams(Object.entries({
+    date_from: fromInput.value, date_to: toInput.value, q: search.value.trim(), group: state.group,
+    threshold: threshold.value,
+  }).filter(([, v]) => v));
+
+  function cellValue(r, m) {
+    const c = r.months[m];
+    if (!c) return null;
+    return state.metric === "price" ? num(c.price) : state.metric === "quantity" ? (r.kind === "item" ? num(c.quantity) : null) : num(c.amount);
+  }
+
+  function draw() {
+    const fmt = state.metric === "quantity" ? quantity : money;
+    const rows = data.rows.map((r) => {
+      const row = { ...r };
+      for (const m of data.months) row[`m${m}`] = cellValue(r, m);
+      return row;
+    });
+    const priceCol = (title, field) => ({ title, field, hozAlign: "right", width: 100,
+      formatter: (c) => (c.getValue() == null ? "" : money(c.getValue())) });
+    const columns = [
+      { title: state.group === "item" ? "Товар / поставщик" : "Группа / товар", field: "name", minWidth: 240, frozen: true,
+        formatter: (c) => {  // наименования из файла — только текстом, не HTML
+          const r = c.getRow().getData();
+          if (r.kind === "group") return el("b", {}, r.name);
+          return el("span", {}, r.name, r.article && !r.parent ? el("span", { class: "muted" }, ` ${r.article}`) : null);
+        } },
+      { title: "Ед.", field: "unit", width: 60 },
+      { title: "Количество", field: "quantity", hozAlign: "right", width: 110,
+        formatter: (c) => (c.getValue() == null ? "" : quantity(c.getValue())) },
+      { title: "Сумма", field: "amount", hozAlign: "right", width: 130, formatter: (c) => money(c.getValue()) },
+      priceCol("Ср. цена", "avg_price"), priceCol("Мин.", "min_price"), priceCol("Макс.", "max_price"),
+      priceCol("Последняя", "last_price"),
+      ...(state.group === "item" ? [{ title: "Поставщик", field: "supplier", width: 160,
+        formatter: (c) => { const r = c.getRow().getData(); return r.supplier ? el("span", {}, r.supplier) : r.suppliers > 1 ? el("span", { class: "muted" }, `${r.suppliers} поставщ.`) : ""; } }] : []),
+      { title: METRICS.find(([k]) => k === state.metric)[1] + " по месяцам", columns: data.months.map((m) => ({
+        title: shortMonth(m), field: `m${m}`, hozAlign: "right", width: 95, headerSort: false,
+        formatter: (c) => {
+          const cellData = c.getRow().getData().months[m];
+          const td = c.getElement();
+          td.classList.remove("price-up", "price-down");
+          td.removeAttribute("title");
+          if (cellData?.dev != null) {
+            td.title = `Цена ${money(cellData.price)} к средней за 3 мес. ${money(cellData.base)}: ${signed(cellData.dev)}`;
+            if (cellData.anomaly && state.metric === "price") td.classList.add(Number(cellData.dev) > 0 ? "price-up" : "price-down");
+          }
+          return c.getValue() == null ? "" : fmt(c.getValue());
+        } })) },
+    ];
+    table?.destroy();
+    tableBox.replaceChildren();
+    table = makeTable(tableBox, {
+      data: nest(rows), columns, fitWindow: true, layout: "fitDataStretch",
+      dataTree: true, dataTreeStartExpanded: false, dataTreeChildIndent: 18, dataTreeElementColumn: "name",
+      placeholder: "Нет накладных за период",
+    });
+    table.on("rowClick", (e, row) => {
+      if (e.target.closest(".tabulator-data-tree-control")) return;
+      const r = row.getData();
+      if (r.kind === "item" && r.nomenclature_id) openItem(org, r.nomenclature_id, fromInput.value, toInput.value, threshold.value);
+    });
+  }
+
+  async function load() {
+    const my = ++token;
+    try {
+      const result = await api.get(`/api/organizations/${org.id}/purchases/items?${params()}`);
+      if (my !== token) return;
+      data = result;
+    } catch (err) {
+      summary.textContent = err.message;
+      return;
+    }
+    const items = new Set(data.rows.filter((r) => r.nomenclature_id).map((r) => r.nomenclature_id)).size;
+    summary.textContent = `Товаров: ${items}, строк накладных: ${data.lines}, на сумму ${money(data.amount)} ₽`;
+    draw();
+  }
+  for (const input of [fromInput, toInput]) input.addEventListener("change", load);
+  let timer;
+  search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(load, 300); });
+  group.addEventListener("change", () => { state.group = group.value; remember("purchases.items.group", state.group); load(); });
+  metric.addEventListener("change", () => { state.metric = metric.value; remember("purchases.items.metric", state.metric); if (data) draw(); });
+  xlsx.addEventListener("click", () => {
+    const p = params();
+    p.set("value", state.metric);
+    api.download(`/api/organizations/${org.id}/purchases/items.xlsx?${p}`, "Закупки — товары.xlsx")
+      .catch((err) => toast(err.message, "error"));
+  });
+  await load();
+}
+
+// --- Аномалии цен (docs/TZ.md, раздел 37, «Детали 29.3») ---
+
+async function renderAnomalies(box, org) {
+  const [from, to] = yearBounds();
+  const fromInput = el("input", { type: "date", value: from });
+  const toInput = el("input", { type: "date", value: to });
+  const search = el("input", { type: "search", placeholder: "Товар или код" });
+  const direction = el("select", { "aria-label": "Направление" },
+    el("option", { value: "" }, "Рост и снижение"), el("option", { value: "up" }, "Только рост"),
+    el("option", { value: "down" }, "Только снижение"));
+  const threshold = thresholdInput(() => load());
+  const summary = el("p", { class: "muted" });
+  const tableBox = el("div");
+  box.replaceChildren(
+    instruction(
+      "Строки накладных, где цена за единицу отличается от средней цены этого товара за три предыдущих месяца "
+      + "(по всем поставщикам) не меньше порога. Красным — дороже, зелёным — дешевле. «Разница» — (цена − средняя) × "
+      + "количество: сколько переплачено или сэкономлено по строке. Товар без закупок в трёх предыдущих месяцах "
+      + "не сравнивается. Щелчок по строке — накладная."),
+    el("div", { class: "filters" },
+      el("label", {}, "с ", fromInput), el("label", {}, "по ", toInput), search, direction,
+      el("label", {}, "Порог, % ", threshold)),
+    summary, tableBox);
+  let table = null;
+  let all = [];
+  let token = 0;
+
+  function show() {
+    const rows = all.filter((a) => !direction.value || (direction.value === "up") === (Number(a.dev) > 0));
+    if (!table) {
+      table = makeTable(tableBox, {
+        data: rows, fitWindow: true, pagination: true, paginationSize: 100, placeholder: "Аномалий нет",
+        rowFormatter: (row) => {
+          const up = Number(row.getData().dev) > 0;
+          row.getElement().classList.toggle("anomaly-up", up);
+          row.getElement().classList.toggle("anomaly-down", !up);
+        },
+        columns: [
+          { title: "Дата", field: "doc_date", formatter: (c) => ruDate(c.getValue()), width: 100 },
+          { title: "№", field: "number", width: 90 },
+          { title: "Поставщик", field: "counterparty_name", minWidth: 160 },
+          { title: "Товар", field: "name", minWidth: 200 },
+          { title: "Кол-во", field: "quantity", hozAlign: "right", width: 100,
+            formatter: (c) => `${quantity(c.getValue())} ${c.getRow().getData().unit}` },
+          { title: "Цена", field: "price", hozAlign: "right", width: 100, formatter: (c) => money(c.getValue()) },
+          { title: "Средняя за 3 мес.", field: "base", hozAlign: "right", width: 130, formatter: (c) => money(c.getValue()) },
+          { title: "Отклонение", field: "dev", hozAlign: "right", width: 110, sorter: "number",
+            formatter: (c) => signed(c.getValue()) },
+          { title: "Разница, ₽", field: "overpay", hozAlign: "right", width: 120, sorter: "number",
+            formatter: (c) => money(c.getValue()) },
+        ],
+      });
+      table.on("rowClick", (_e, row) => openReceipt(row.getData().receipt_id, false, () => {}));
+    } else {
+      table.replaceData(rows);
+    }
+    const up = rows.filter((a) => Number(a.dev) > 0).length;
+    summary.textContent = `Строк: ${rows.length} (дороже — ${up}, дешевле — ${rows.length - up}). Переплата: ${money(all.overpay)} ₽, `
+      + `экономия: ${money(String(all.savings).replace("-", ""))} ₽.`;
+  }
+
+  async function load() {
+    const my = ++token;
+    const params = new URLSearchParams(Object.entries({ date_from: fromInput.value, date_to: toInput.value,
+      q: search.value.trim(), threshold: threshold.value }).filter(([, v]) => v));
+    try {
+      const r = await api.get(`/api/organizations/${org.id}/purchases/anomalies?${params}`);
+      if (my !== token) return;
+      all = Object.assign(r.anomalies, { overpay: r.overpay, savings: r.savings });
+    } catch (err) {
+      summary.textContent = err.message;
+      return;
+    }
+    show();
+  }
+  for (const input of [fromInput, toInput]) input.addEventListener("change", load);
+  direction.addEventListener("change", show);
+  let timer;
+  search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(load, 300); });
+  await load();
+}
+
+const COLORS = ["#2a6fdb", "#d9822b", "#1f9d55", "#9b59b6", "#c0392b", "#16a085", "#7f8c8d"];
+
+async function openItem(org, nomenclatureId, dateFrom, dateTo, threshold) {
+  let d;
+  try {
+    d = await api.get(`/api/organizations/${org.id}/purchases/items/${nomenclatureId}?${new URLSearchParams({ date_from: dateFrom, date_to: dateTo, threshold })}`);
+  } catch (err) {
+    toast(err.message, "error");
+    return;
+  }
+  const t = d.total;
+  const canvas = el("canvas", { "aria-label": "Цена по месяцам" });
+  const close = el("button", { type: "button", class: "secondary" }, "Закрыть");
+  const lines = d.lines.map((x) => el("tr", { class: "clickable", title: "Открыть накладную", onclick: () => openReceipt(x.receipt_id, false, () => {}) },
+    el("td", {}, ruDate(x.doc_date)), el("td", {}, x.number), el("td", {}, x.counterparty_name), el("td", {}, x.warehouse_name),
+    el("td", { class: "num" }, quantity(x.quantity)), el("td", { class: "num" }, x.price ? money(x.price) : "—"),
+    el("td", { class: `num${x.anomaly ? (Number(x.dev) > 0 ? " price-up" : " price-down") : ""}`,
+      title: x.base ? `Средняя за 3 предыдущих месяца ${money(x.base)}` : "" }, x.dev != null ? signed(x.dev) : ""),
+    el("td", { class: "num" }, money(x.amount))));
+  const dialog = el("dialog", { class: "dialog wide" },
+    el("h2", {}, d.name, d.article ? ` (${d.article})` : ""),
+    el("p", {}, `За период: ${quantity(t.quantity ?? 0)} ${d.unit} на ${money(t.amount)} ₽ · средняя цена ${t.avg_price ? money(t.avg_price) : "—"}`
+      + ` · мин. ${t.min_price ? money(t.min_price) : "—"} · макс. ${t.max_price ? money(t.max_price) : "—"}`
+      + ` · последняя ${t.last_price ? `${money(t.last_price)} (${ruDate(t.last_date)})` : "—"}`),
+    el("div", { class: "item-chart" }, canvas),
+    el("h3", {}, `Накладные (${d.lines.length})`),
+    el("div", { class: "table-scroll item-lines" }, el("table", { class: "receipt-lines" },
+      el("thead", {}, el("tr", {}, ...["Дата", "№", "Поставщик", "Склад", `Кол-во, ${d.unit}`, "Цена", "К 3 мес.", "Сумма"].map((x) => el("th", {}, x)))),
+      el("tbody", {}, ...lines))),
+    el("div", { class: "form-actions" }, close));
+  document.body.append(dialog);
+  let chart = null;
+  close.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => { chart?.destroy(); dialog.remove(); });
+  dialog.showModal();
+  if (window.Chart) {
+    const series = (r) => d.months.map((m) => num(r.months[m]?.price));
+    const datasets = [{ label: "Средняя", data: series(t), borderColor: "#333", backgroundColor: "#333", borderWidth: 3, spanGaps: true }];
+    if (d.suppliers.length > 1) {
+      d.suppliers.forEach((s, i) => datasets.push({ label: s.name, data: series(s), borderColor: COLORS[i % COLORS.length],
+        backgroundColor: COLORS[i % COLORS.length], borderWidth: 1.5, borderDash: [4, 3], spanGaps: true }));
+    }
+    chart = new window.Chart(canvas, {
+      type: "line",
+      data: { labels: d.months.map(monthTitle), datasets },
+      options: { maintainAspectRatio: false, plugins: { tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${money(c.parsed.y)}` } } },
+        scales: { y: { ticks: { callback: (v) => Number(v).toLocaleString("ru-RU") } } }, animation: false,
+        elements: { point: { radius: 4 } } },
+    });
+  }
 }
 
 // --- Загрузка ---

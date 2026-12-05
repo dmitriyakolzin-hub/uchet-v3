@@ -524,3 +524,12 @@ table.receipt-lines { width: 100%; border-collapse: collapse; }
 table.receipt-lines th, table.receipt-lines td { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: left; }
 table.receipt-lines td.num { text-align: right; white-space: nowrap; }
 table.receipt-lines tfoot td { font-weight: 600; }
+.item-chart { position: relative; height: 260px; margin: 8px 0 12px; }
+.item-lines { max-height: 40vh; overflow: auto; }
+table.receipt-lines tr.clickable { cursor: pointer; }
+table.receipt-lines tr.clickable:hover { background: var(--hover, rgba(0,0,0,.04)); }
+.tabulator-cell.price-up, td.price-up { background: #fde2e1; color: #a12622; }
+.tabulator-cell.price-down, td.price-down { background: #dff3e4; color: #1c6b34; }
+.tabulator-row.anomaly-up .tabulator-cell[tabulator-field="dev"] { color: #a12622; font-weight: 600; }
+.tabulator-row.anomaly-down .tabulator-cell[tabulator-field="dev"] { color: #1c6b34; font-weight: 600; }
+input.short { width: 70px; }

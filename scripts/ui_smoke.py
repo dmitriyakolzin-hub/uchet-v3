@@ -1595,6 +1595,23 @@ with sync_playwright() as p:
     expect(d.locator("tr", has_text="Мука пшеничная")).to_contain_text("28,50")  # цена за кг, а не за мешок
     page.screenshot(path=f"{OUT}/29_purchases.png", full_page=True)
     d.locator("button", has_text="Закрыть").click()
+    # шаг 29.2: «Товары» — цены по месяцам, карточка товара с графиком
+    page.locator(".tabs button", has_text="Товары").click()
+    row = page.locator(".tabulator-row", has_text="Мука пшеничная")
+    expect(row).to_contain_text("28,50")
+    expect(row).to_contain_text("100")
+    page.locator(".filters select[aria-label='По месяцам']").select_option("amount")
+    expect(page.locator(".tabulator-row", has_text="Мука пшеничная")).to_contain_text("2 850,00")
+    page.locator(".tabulator-row", has_text="Мука пшеничная").click()
+    d = page.locator("dialog[open]", has_text="Накладные (1)")
+    expect(d).to_contain_text("средняя цена 28,50")
+    expect(d.locator(".item-chart canvas")).to_be_visible()
+    page.screenshot(path=f"{OUT}/29_items.png", full_page=True)
+    d.locator("button", has_text="Закрыть").click()
+    # шаг 29.3: «Аномалии цен» — у единственной закупки нет базы, аномалий нет
+    page.locator(".tabs button", has_text="Аномалии цен").click()
+    expect(page.locator("p.muted", has_text="Строк: 0")).to_be_visible()
+    expect(page.locator(".filters input[type=number]")).to_have_value("15")
 
     page.click("#nav a[data-page=closing]")
     expect(page.locator(".closing-status")).to_have_text("Период не закрыт")
