@@ -209,7 +209,8 @@ export async function renderClosing(view) {
   function renderRules(rules) {
     const link = (text, onclick, cls = "") => el("button", { type: "button", class: `link ${cls}`, onclick }, text);
     rulesBox.replaceChildren(
-      el("div", { class: "page-head section" }, el("h2", {}, "Правила регламентных операций")),
+      el("div", { class: "page-head section" }, el("h2", {}, "Правила регламентных операций"),
+        el("button", { type: "button", class: "secondary", onclick: () => rentForm() }, "Аренда из журнала…")),
       instruction("Новое правило: откройте в журнале операцию-образец (например, аренду) и нажмите "
         + "«Сделать регламентной». Чтобы изменить суммы или проводки — сделайте правило из исправленной операции, а старое снимите с «действует»."),
       rules.length
@@ -226,6 +227,65 @@ export async function renderClosing(view) {
               }, "remove"))))))
         : el("p", { class: "muted" }, "Правил пока нет."),
     );
+  }
+
+  // Аренда из журнала (docs/TZ.md, раздел 36, «Детали 28.11»): регламентные операции и периодические платежи
+  async function rentForm() {
+    let data;
+    let entities;
+    let accounts;
+    try {
+      [data, entities, accounts] = await Promise.all([api.get(`/api/organizations/${org.id}/rent-from-journal`),
+        api.get(`/api/organizations/${org.id}/legal-entities`), api.get(`/api/organizations/${org.id}/bank-accounts`)]);
+    } catch (err) {
+      toast(err.message, "error");
+      return;
+    }
+    const name = (list, id) => list?.find((x) => x.id === id);
+    const entity = (id) => name(entities, id)?.short_name ?? "";
+    const check = (item, section, checked) => item.existing_id ? el("span", { class: "muted" }, "есть")
+      : el("input", { type: "checkbox", value: item.key, "data-section": section, checked, "aria-label": `Завести ${item.name}` });
+    const postBox = el("input", { type: "checkbox", "aria-label": "Проводить сразу" });
+    const rulesTable = el("table", { class: "recon versions" },
+      el("thead", {}, el("tr", {}, ...["", "Регламентная операция", "Юрлицо", "Последнее начисление", "Сумма", "ЦФО", "Месяцев",
+        "Число", "Действует с"].map((t) => el("th", {}, t)))),
+      el("tbody", {}, ...data.rules.map((r) => el("tr", { class: r.existing_id ? "muted" : "" },
+        el("td", {}, check(r, "rules", true)), el("td", {}, r.name, r.existing_name ? el("small", { class: "muted" }, ` (правило «${r.existing_name}»)`) : ""),
+        el("td", {}, entity(r.legal_entity_id)), el("td", {}, mmYyyy(`${r.last_month}-01`)), el("td", { class: "num" }, money(r.last_amount)),
+        el("td", { class: "num" }, String(r.cfos)), el("td", { class: "num" }, String(r.months)),
+        el("td", { class: "num" }, r.day === 31 ? "посл." : String(r.day)), el("td", {}, mmYyyy(r.valid_from))))));
+    const bank = (id) => name(accounts, id)?.name ?? "";
+    const paymentsTable = el("table", { class: "recon versions" },
+      el("thead", {}, el("tr", {}, ...["", "Периодический платёж", "Юрлицо", "Начислено за месяц", "Платёж", "Число", "Счёт",
+        "Оплат найдено, мес."].map((t) => el("th", {}, t)))),
+      el("tbody", {}, ...data.payments.map((p) => el("tr", { class: p.existing_id ? "muted" : "" },
+        el("td", {}, check(p, "payments", false)), el("td", {}, p.name), el("td", {}, entity(p.legal_entity_id)),
+        el("td", { class: "num" }, money(p.accrued_last)), el("td", { class: "num" }, money(p.amount)),
+        el("td", { class: "num" }, String(p.day)), el("td", {}, bank(p.bank_account_id)),
+        el("td", { class: "num" }, String(p.paid_months))))));
+    const extra = el("div", {},
+      el("p", { class: "muted" }, data.rules.length
+        ? "Начисления аренды из журнала (статьи со словом «аренд», кредит — не деньги). Регламентная операция повторяет проводки "
+          + "последнего месяца (по всем ЦФО) с месяца после него. Периодический платёж — сумма и число как в оплатах арендодателю "
+          + "за последние месяцы (нет оплат — начисление месяца); заявки появятся в платёжном календаре на согласование."
+        : "В журнале нет проведённых начислений аренды."),
+      el("h3", {}, "Регламентные операции"),
+      el("div", { class: "sheet-scroll", style: "max-height: 32vh" }, rulesTable),
+      el("label", { class: "check" }, postBox, " Проводить сразу (иначе — черновиком, чтобы проверить)"),
+      el("h3", {}, "Периодические платежи (наброски)"),
+      el("div", { class: "sheet-scroll", style: "max-height: 32vh" }, paymentsTable));
+    const dialog = openForm({
+      title: "Аренда из журнала", fields: [], extra, submitText: "Завести отмеченное",
+      onSubmit: async () => {
+        const picked = (section) => [...extra.querySelectorAll(`input[data-section=${section}]:checked`)].map((i) => i.value);
+        const body = { rules: picked("rules"), payments: picked("payments"), post: postBox.checked };
+        if (!body.rules.length && !body.payments.length) throw new Error("Отметьте хотя бы одну строку");
+        const result = await api.post(`/api/organizations/${org.id}/rent-from-journal`, body);
+        toast(`Заведено регламентных операций: ${result.rules}, периодических платежей: ${result.payments}`);
+        await load();
+      },
+    });
+    dialog.classList.add("wide");
   }
 
   function renderLog(log) {
