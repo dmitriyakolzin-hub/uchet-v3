@@ -1472,6 +1472,39 @@ with sync_playwright() as p:
     expect(prow).to_contain_text("2 карт.")
     expect(prow).to_contain_text("7 000,00")
     page.screenshot(path=f"{OUT}/41c_pledges.png", full_page=True)
+    # общий список имущества (шаг 30.2): лист «ЛИЗИНГ» — окно сопоставления, проверка, загрузка
+    page.click("button.tab:has-text('Реестр')")
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "ЛИЗИНГ"
+    ws.append(["№", "Наименование", "Кол-во", "Идентификационный номер", "Инвентарный номер", "Год выпуска",
+               "Место нахождения", "Лизингодатель", "Поставщик", "Договор лизинга", "", "Стоимость", "Ответственный"])
+    ws.append(["", "", "", "", "", "", "", "", "", "№", "дата"])
+    ws.append([1, "Миксер планетарный ЛТ", 1, "MX-1", "БП-900001", 2022, "Пекарня ЛТ", 'ООО "Лизинг Тест"', "",
+               "№ 7", dt.date(2023, 3, 1), 250000, "Залог Банк 1 млн 01.02.2025"])
+    ws.append([2, "Гастроёмкость ЛТ", 12, "", "", "", "Пекарня ЛТ", "", "Рынок", "", None, 500, ""])
+    list_path = f"{OUT}/asset_list.xlsx"
+    wb.save(list_path)
+    page.locator("input[aria-label='Файл общего списка имущества']").set_input_files(list_path)
+    d = page.locator("dialog[open]")
+    expect(d).to_contain_text("Общий список имущества")
+    expect(d).to_contain_text("Пекарня ЛТ")
+    entity = d.locator("[aria-label='Юрлицо листа ЛИЗИНГ']")
+    if not entity.input_value():
+        entity.select_option(index=1)
+    d.locator("[aria-label='Залог «Залог Банк 1 млн 01.02.2025»']").select_option("skip")
+    d.locator("button:has-text('Проверить')").click()
+    expect(d.locator(".list-import-result")).to_contain_text("Проверка (ничего не записано)")
+    expect(d.locator(".list-import-result")).to_contain_text("новых 2")
+    page.screenshot(path=f"{OUT}/41d_asset_list.png", full_page=True)
+    d.locator("button:has-text('Загрузить')").last.click()
+    expect(d.locator(".list-import-result")).to_contain_text("Загружено:")
+    expect(d.locator(".list-import-result")).to_contain_text("договоров лизинга 1")
+    d.locator("button:has-text('Закрыть')").click()
+    page.locator("[aria-label='Поиск имущества']").fill("Гастроёмкость ЛТ")
+    page.locator("[aria-label='Поиск имущества']").press("Enter")
+    expect(page.locator(".tabulator-row", has_text="Гастроёмкость ЛТ")).to_contain_text("× 12 шт.")
     page.click("button.tab:has-text('Реестр')")
     page.locator("[aria-label='Поиск имущества']").fill("Холодильник")
     page.locator("[aria-label='Поиск имущества']").press("Enter")

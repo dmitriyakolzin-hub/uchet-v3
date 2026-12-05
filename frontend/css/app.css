@@ -537,3 +537,11 @@ input.short { width: 70px; }
 /* залоги имущества (30.1) */
 table.pledges td:last-child { white-space: nowrap; }
 table.pledges td:last-child button.link { margin-right: 10px; }
+
+/* Загрузка общего списка имущества (30.2) */
+.list-import-part { margin: 10px 0; }
+.list-import-part > summary { font-weight: 600; cursor: pointer; }
+table.list-import { width: 100%; border-collapse: collapse; margin: 6px 0; }
+table.list-import th, table.list-import td { padding: 4px 6px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
+table.list-import select { max-width: 320px; }
+.list-import-result { margin: 8px 0; }
