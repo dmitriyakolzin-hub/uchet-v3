@@ -13,6 +13,7 @@ from app.api import (
     articles,
     asset_disposal,
     asset_inventory,
+    asset_pledges,
     internal_turnover,
     prices,
     volumes,
@@ -98,6 +99,7 @@ def create_app() -> FastAPI:
     app.include_router(asset_operation.router)
     app.include_router(asset_disposal.router)
     app.include_router(asset_inventory.router)
+    app.include_router(asset_pledges.router)
     app.include_router(internal_turnover.router)
     app.include_router(prices.router)
     app.include_router(volumes.router)
