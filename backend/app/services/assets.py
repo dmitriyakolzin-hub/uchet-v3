@@ -13,8 +13,10 @@ from app.models import (
     AssetCategory,
     AssetEvent,
     AssetItem,
+    AssetPledge,
     Cfo,
     Contract,
+    Counterparty,
     Employee,
     FixedAsset,
     LegalEntity,
@@ -45,6 +47,9 @@ FIELD_TITLES = {
     "legal_entity_id": "юрлицо", "serial_number": "серийный №", "cfo_id": "место", "warehouse_id": "склад",
     "employee_id": "МОЛ", "status": "статус", "purchase_price": "цена приобретения", "acquired_on": "дата приобретения",
     "note": "примечание", "lease_contract_id": "договор лизинга",
+    "quantity": "штук", "accounting_number": "инв. № бухгалтерии", "onec_number": "инв. № 1С",
+    "lessor_number": "инв. № лизингодателя", "year_made": "год выпуска", "supplier_id": "поставщик",
+    "pledge_id": "залог",
 }
 
 
@@ -91,6 +96,8 @@ class Labels:
     warehouses: dict[int, str]
     employees: dict[int, str]
     contracts: dict[int, str] = field(default_factory=dict)  # договоры лизинга
+    counterparties: dict[int, str] = field(default_factory=dict)  # поставщики, залогодержатели
+    pledges: dict[int, str] = field(default_factory=dict)
 
     @classmethod
     def load(cls, db: Session, organization_id: int) -> "Labels":
@@ -98,15 +105,19 @@ class Labels:
             return {x.id: getattr(x, attr) for x in db.scalars(select(model).where(model.organization_id == organization_id))}
         contracts = {c.id: contract_label(c) for c in db.scalars(select(Contract).where(
             Contract.organization_id == organization_id, Contract.kind == "leasing"))}
+        counterparties = names(Counterparty)
+        pledges = {p.id: pledge_label(p, counterparties) for p in db.scalars(select(AssetPledge).where(
+            AssetPledge.organization_id == organization_id))}
         return cls(names(AssetCategory), names(LegalEntity, "short_name"), cfo_labels(db, organization_id),
-                   names(Warehouse), names(Employee, "full_name"), contracts)
+                   names(Warehouse), names(Employee, "full_name"), contracts, counterparties, pledges)
 
     def value(self, key: str, value) -> str:
         if value is None or value == "":
             return "—"
         lookup = {"category_id": self.categories, "legal_entity_id": self.entities, "cfo_id": self.cfos,
                   "warehouse_id": self.warehouses, "employee_id": self.employees,
-                  "lease_contract_id": self.contracts}.get(key)
+                  "lease_contract_id": self.contracts, "supplier_id": self.counterparties,
+                  "pledge_id": self.pledges}.get(key)
         if lookup is not None:
             return lookup.get(value, str(value))
         if key == "status":
@@ -151,6 +162,16 @@ def is_aho(db: Session, user: User, organization_id: int) -> bool:
         Membership.user_id == user.id, Membership.organization_id == organization_id)) in AHO_ROLES
 
 
+def pledge_label(p: AssetPledge, counterparties: dict[int, str]) -> str:
+    """«Сбербанк, № 12-З от 23.04.2025»."""
+    text_ = counterparties.get(p.counterparty_id, "")
+    if p.number:
+        text_ += f", № {p.number}"
+    if p.pledge_date:
+        text_ += f" от {p.pledge_date:%d.%m.%Y}"
+    return text_
+
+
 def contract_label(c: Contract) -> str:
     return f"№ {c.number}" + (f" от {c.contract_date:%d.%m.%Y}" if c.contract_date else "") + (f" {c.name}" if c.name else "")
 
@@ -168,6 +189,18 @@ def validate(db: Session, item: AssetItem) -> None:
             record = db.get(model, value)
             if record is None or record.organization_id != org:
                 raise AssetError(f"{title}: не найдено в этой организации")
+    if item.supplier_id is not None:
+        supplier = db.get(Counterparty, item.supplier_id)
+        if supplier is None or supplier.organization_id != org:
+            raise AssetError("Поставщик: не найден в этой организации")
+    if item.pledge_id is not None:
+        pledge = db.get(AssetPledge, item.pledge_id)
+        if pledge is None or pledge.organization_id != org:
+            raise AssetError("Залог: не найден в этой организации")
+    if item.quantity is not None and item.quantity < 1:
+        raise AssetError("Количество — не меньше 1")
+    if item.year_made is not None and not 1900 <= item.year_made <= 2100:
+        raise AssetError("Год выпуска — от 1900 до 2100")
     if item.lease_contract_id is not None:
         contract = db.get(Contract, item.lease_contract_id)
         if contract is None or contract.organization_id != org or contract.kind != "leasing":
@@ -241,7 +274,14 @@ ASSET_COLUMNS = [
     Column("Категория", "category", False, 20, hint="Из справочника категорий имущества"),
     Column("Владение", "ownership", False, 14, hint="Собственное, лизинг или аренда; пусто — собственное"),
     Column("Юрлицо (ИНН или название)", "entity", False, 22, True),
-    Column("Серийный №", "serial", False, 16, True),
+    Column("Серийный №", "serial", False, 16, True, "Заводской (идентификационный) номер"),
+    Column("Инв. № бухгалтерии", "accounting_number", False, 16, True, "Например, «БП-001412»"),
+    Column("Инв. № 1С", "onec_number", False, 12, True),
+    Column("Инв. № лизингодателя", "lessor_number", False, 16, True),
+    Column("Год выпуска", "year_made", False, 10),
+    Column("Штук в карточке", "quantity", False, 10,
+           hint="Мелочь одной строкой (противни, полки): одна карточка на N штук; пусто — 1"),
+    Column("Поставщик", "supplier", False, 24, hint="Контрагент: ИНН или название"),
     Column("Место (ЦФО)", "cfo", False, 30, hint="Код ЦФО, путь «Компания / … / Магазин» или название"),
     Column("Склад", "warehouse", False, 18),
     Column("МОЛ", "employee", False, 26, hint="ФИО, табельный или внутренний № сотрудника"),
@@ -263,15 +303,20 @@ def registry_xlsx(db: Session, items: list[AssetItem] | None, organization_id: i
         entities = {e.id: e for e in db.scalars(select(LegalEntity).where(LegalEntity.organization_id == organization_id))}
         for r, i in enumerate(items, start=2):
             entity = entities.get(i.legal_entity_id)
-            values = [i.name, 1, i.number, labels.categories.get(i.category_id), OWNERSHIP[i.ownership],
-                      entity.inn if entity else None, i.serial_number or None, labels.cfos.get(i.cfo_id),
-                      labels.warehouses.get(i.warehouse_id), labels.employees.get(i.employee_id),
-                      ASSET_STATUSES[i.status], i.purchase_price, i.acquired_on, i.note or None]
-            for c, value in enumerate(values, start=1):
-                cell = ws.cell(row=r, column=c, value=value)
-                if c == 13:
+            values = {"name": i.name, "count": 1, "number": i.number,
+                      "category": labels.categories.get(i.category_id), "ownership": OWNERSHIP[i.ownership],
+                      "entity": entity.inn if entity else None, "serial": i.serial_number or None,
+                      "accounting_number": i.accounting_number or None, "onec_number": i.onec_number or None,
+                      "lessor_number": i.lessor_number or None, "year_made": i.year_made, "quantity": i.quantity,
+                      "supplier": labels.counterparties.get(i.supplier_id), "cfo": labels.cfos.get(i.cfo_id),
+                      "warehouse": labels.warehouses.get(i.warehouse_id), "employee": labels.employees.get(i.employee_id),
+                      "status": ASSET_STATUSES[i.status], "price": i.purchase_price, "acquired_on": i.acquired_on,
+                      "note": i.note or None}
+            for c, column in enumerate(ASSET_COLUMNS, start=1):
+                cell = ws.cell(row=r, column=c, value=values[column.key])
+                if column.key == "acquired_on":
                     cell.number_format = "DD.MM.YYYY"
-                elif c == 12:
+                elif column.key == "price":
                     cell.number_format = "#,##0.00"
     _help_sheet(wb, ASSET_COLUMNS, [
         "Ввод имеющегося имущества: одна строка — одна единица (или несколько одинаковых — колонка «Количество»).",
@@ -296,6 +341,7 @@ class _Lookups:
         self.warehouses = list(db.scalars(select(Warehouse).where(Warehouse.organization_id == org)))
         self.employees = list(db.scalars(select(Employee).where(Employee.organization_id == org)))
         self.cfos = cfo_lookup(db, org)
+        self.counterparties = list(db.scalars(select(Counterparty).where(Counterparty.organization_id == org)))
 
     @staticmethod
     def _one(found: list, title: str, value: str):
@@ -313,6 +359,12 @@ class _Lookups:
         found = [e for e in self.entities if digits and e.inn == digits] or \
             [e for e in self.entities if e.short_name.strip().lower() == text_.lower()]
         return self._one(found, "Юрлицо", text_)
+
+    def counterparty(self, value) -> int:
+        text_, digits = _text(value), _digits(value)
+        found = [c for c in self.counterparties if digits and len(digits) in (10, 12) and c.inn == digits] or \
+            [c for c in self.counterparties if c.name.strip().lower() == text_.lower()]
+        return self._one(found, "Поставщик", text_)
 
     def warehouse(self, value: str) -> int:
         return self._one([w for w in self.warehouses if w.name.strip().lower() == value.lower()], "Склад", value)
@@ -344,7 +396,18 @@ def import_items(db: Session, organization_id: int, user: User, raw: bytes) -> I
                 if number and count > 1:
                     raise RowProblem("Инвентарный № указывается только для одной единицы")
                 values: dict = {"name": name, "serial_number": _text(row.get("serial"))[:100],
+                                "accounting_number": _text(row.get("accounting_number"))[:50],
+                                "onec_number": _text(row.get("onec_number"))[:50],
+                                "lessor_number": _text(row.get("lessor_number"))[:50],
                                 "note": _text(row.get("note"))[:2000], "ownership": "own", "status": "stock"}
+                for key, title in (("year_made", "Год выпуска"), ("quantity", "Штук в карточке")):
+                    if _text(row.get(key)):
+                        value = _decimal(row.get(key), title, 0)
+                        if value is None or value != int(value):
+                            raise RowProblem(f"«{title}» — целое число")
+                        values[key] = int(value)
+                if _text(row.get("supplier")):
+                    values["supplier_id"] = look.counterparty(row.get("supplier"))
                 if _text(row.get("category")):
                     values["category_id"] = look.category(_text(row.get("category")))
                 ownership = _text(row.get("ownership")).lower()
@@ -390,5 +453,7 @@ def import_items(db: Session, organization_id: int, user: User, raw: bytes) -> I
 
 def search_condition(search: str):
     pattern = f"%{search.strip()}%"
-    return or_(AssetItem.name.ilike(pattern), AssetItem.number.ilike(pattern), AssetItem.serial_number.ilike(pattern))
+    return or_(AssetItem.name.ilike(pattern), AssetItem.number.ilike(pattern), AssetItem.serial_number.ilike(pattern),
+               AssetItem.accounting_number.ilike(pattern), AssetItem.onec_number.ilike(pattern),
+               AssetItem.lessor_number.ilike(pattern))
 

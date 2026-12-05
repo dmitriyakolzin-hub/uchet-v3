@@ -54,6 +54,14 @@ class ItemIn(BaseModel):
     acquired_on: dt.date | None = None
     note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] = ""
     lease_contract_id: int | None = None  # договор лизинга (21.2); при правке меняется, только если передан
+    # 30.1: количество в карточке, другие номера, год выпуска, поставщик, залог
+    quantity: Annotated[int, Field(ge=1, le=1_000_000)] = 1
+    accounting_number: Annotated[str, StringConstraints(strip_whitespace=True, max_length=50)] = ""
+    onec_number: Annotated[str, StringConstraints(strip_whitespace=True, max_length=50)] = ""
+    lessor_number: Annotated[str, StringConstraints(strip_whitespace=True, max_length=50)] = ""
+    year_made: Annotated[int, Field(ge=1900, le=2100)] | None = None
+    supplier_id: int | None = None
+    pledge_id: int | None = None
 
 
 class CreateIn(ItemIn):
@@ -70,6 +78,7 @@ class BulkIn(BaseModel):
     category_id: int | None = None
     status: ManualStatus | None = None
     lease_contract_id: int | None = None  # привязать к договору лизинга (null — отвязать)
+    pledge_id: int | None = None  # в залог (null — снять с залога)
 
 
 class FileOut(BaseModel):
@@ -115,12 +124,20 @@ class ItemOut(BaseModel):
     accounted_on: dt.date | None = None
     accounting_operation_id: int | None = None
     accounting_operation_number: int | None = None
-    supplier_id: int | None = None  # поставщик и договор из заявки на имущество — для постановки на учёт
+    supplier_id: int | None = None  # поставщик: из карточки или из заявки на имущество (для постановки на учёт)
+    supplier_name: str = ""
     supplier_contract_id: int | None = None
     source_cost_kind: str | None = None  # вид затрат заявки (21.3): opex — статья расходов при постановке на учёт
     source_article_id: int | None = None
     in_transfer: bool = False  # в неподтверждённом перемещении (шаг 19.5)
     in_disposal: bool = False  # в выбытии на согласовании (шаг 19.6)
+    quantity: int = 1
+    accounting_number: str = ""
+    onec_number: str = ""
+    lessor_number: str = ""
+    year_made: int | None = None
+    pledge_id: int | None = None
+    pledge_name: str = ""
 
 
 class EventOut(BaseModel):
@@ -234,6 +251,11 @@ def _out(db: Session, items: list[AssetItem], scope: Scope) -> list[ItemOut]:
     for i in items:
         if i.receipt_id is not None and i.receipt_id not in sources:
             sources[i.receipt_id] = accounting.source_request(db, i)
+
+    def supplier_of(i: AssetItem) -> int | None:  # из карточки, иначе из заявки на имущество
+        src = sources.get(i.receipt_id)
+        return i.supplier_id or (src.counterparty_id if src else None)
+
     return [ItemOut(
         id=i.id, organization_id=i.organization_id, number=i.number, name=i.name, category_id=i.category_id,
         category_name=labels.categories.get(i.category_id, ""), ownership=i.ownership,
@@ -250,9 +272,13 @@ def _out(db: Session, items: list[AssetItem], scope: Scope) -> list[ItemOut]:
         accounting_title=ACCOUNTING.get(i.accounting or "", ""), accounted_on=i.accounted_on,
         accounting_operation_id=i.accounting_operation_id,
         accounting_operation_number=op_numbers.get(i.accounting_operation_id),
-        supplier_id=(src.counterparty_id if (src := sources.get(i.receipt_id)) else None),
-        supplier_contract_id=(src.contract_id if src else None),
-        source_cost_kind=(src.cost_kind if src else None), source_article_id=(src.budget_article_id if src else None), in_transfer=i.id in moving, in_disposal=i.id in leaving,
+        supplier_id=supplier_of(i), supplier_name=labels.counterparties.get(supplier_of(i), ""),
+        quantity=i.quantity, accounting_number=i.accounting_number, onec_number=i.onec_number,
+        lessor_number=i.lessor_number, year_made=i.year_made, pledge_id=i.pledge_id,
+        pledge_name=labels.pledges.get(i.pledge_id, ""),
+        supplier_contract_id=(src.contract_id if (src := sources.get(i.receipt_id)) else None),
+        source_cost_kind=(src.cost_kind if src else None),
+        source_article_id=(src.budget_article_id if src else None), in_transfer=i.id in moving, in_disposal=i.id in leaving,
     ) for i in items]
 
 
@@ -276,7 +302,8 @@ def _validate(db: Session, item: AssetItem) -> None:
 
 
 def _query(db: Session, organization_id: int, scope: Scope, *, legal_entity_id=None, cfo_id=None, employee_id=None,
-           category_id=None, status_=None, ownership=None, search=None, mine=False, lease_contract_id=None):
+           category_id=None, status_=None, ownership=None, search=None, mine=False, lease_contract_id=None,
+           pledge_id=None):
     query = select(AssetItem).where(AssetItem.organization_id == organization_id)
     condition = scope.condition()
     if condition is not None:
@@ -295,6 +322,8 @@ def _query(db: Session, organization_id: int, scope: Scope, *, legal_entity_id=N
         query = query.where(AssetItem.ownership == ownership)
     if lease_contract_id is not None:
         query = query.where(AssetItem.lease_contract_id == lease_contract_id)
+    if pledge_id is not None:
+        query = query.where(AssetItem.pledge_id == pledge_id)
     if search:
         query = query.where(service.search_condition(search))
     if mine:
@@ -305,10 +334,10 @@ def _query(db: Session, organization_id: int, scope: Scope, *, legal_entity_id=N
 def _filters(legal_entity_id: int | None = None, cfo_id: int | None = None, employee_id: int | None = None,
              category_id: int | None = None, status_: Annotated[str | None, Query(alias="status")] = None,
              ownership: Literal["own", "leasing", "rent"] | None = None, search: str | None = None,
-             mine: bool = False, lease_contract_id: int | None = None) -> dict:
+             mine: bool = False, lease_contract_id: int | None = None, pledge_id: int | None = None) -> dict:
     return {"legal_entity_id": legal_entity_id, "cfo_id": cfo_id, "employee_id": employee_id,
             "category_id": category_id, "status_": status_, "ownership": ownership, "search": search, "mine": mine,
-            "lease_contract_id": lease_contract_id}
+            "lease_contract_id": lease_contract_id, "pledge_id": pledge_id}
 
 
 @router.get("/organizations/{organization_id}/asset-items", response_model=list[ItemOut])
@@ -316,12 +345,12 @@ def list_items(organization_id: int, user: CurrentUser, db: DbSession, legal_ent
                cfo_id: int | None = None, employee_id: int | None = None, category_id: int | None = None,
                status_: Annotated[str | None, Query(alias="status")] = None,
                ownership: Literal["own", "leasing", "rent"] | None = None, search: str | None = None,
-               mine: bool = False, lease_contract_id: int | None = None):
+               mine: bool = False, lease_contract_id: int | None = None, pledge_id: int | None = None):
     scope = Scope(db, user, organization_id)
     if service.ensure(db, organization_id):  # новые карточки ОС → единицы
         db.commit()
     filters = _filters(legal_entity_id, cfo_id, employee_id, category_id, status_, ownership, search, mine,
-                       lease_contract_id)
+                       lease_contract_id, pledge_id)
     items = list(db.scalars(_query(db, organization_id, scope, **filters)))
     return _out(db, items, scope)
 
@@ -331,10 +360,10 @@ def download_registry(organization_id: int, user: CurrentUser, db: DbSession, le
                       cfo_id: int | None = None, employee_id: int | None = None, category_id: int | None = None,
                       status_: Annotated[str | None, Query(alias="status")] = None,
                       ownership: Literal["own", "leasing", "rent"] | None = None, search: str | None = None,
-                      mine: bool = False, lease_contract_id: int | None = None):
+                      mine: bool = False, lease_contract_id: int | None = None, pledge_id: int | None = None):
     scope = Scope(db, user, organization_id)
     filters = _filters(legal_entity_id, cfo_id, employee_id, category_id, status_, ownership, search, mine,
-                       lease_contract_id)
+                       lease_contract_id, pledge_id)
     items = list(db.scalars(_query(db, organization_id, scope, **filters)))
     content = service.registry_xlsx(db, items, organization_id)
     return Response(content, media_type=XLSX_TYPE, headers={"Content-Disposition": 'attachment; filename="assets.xlsx"'})

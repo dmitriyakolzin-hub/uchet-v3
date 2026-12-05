@@ -13,6 +13,7 @@ from sqlalchemy import (
     Identity,
     LargeBinary,
     Numeric,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -32,6 +33,7 @@ ASSET_STATUSES = {"stock": "На складе", "in_use": "В эксплуата
 ACCOUNTING = {"fixed_asset": "Основное средство", "expense": "Малоценка, в расходах", "off_balance": "За балансом",
               "earlier": "Учтено ранее"}
 OWNERSHIP = {"own": "Собственное", "leasing": "Лизинг", "rent": "Аренда"}
+PLEDGE_STATUSES = {"proposed": "Предложено", "active": "Действует", "closed": "Снят"}
 DEFAULT_CATEGORIES = ["Оборудование", "Мебель", "Компьютерная техника", "Инструмент", "Инвентарь", "Транспорт",
                       "Прочее"]
 
@@ -56,11 +58,22 @@ class AssetItem(Base):
         CheckConstraint("purchase_price IS NULL OR purchase_price >= 0", name="purchase_price"),
         CheckConstraint("accounting IS NULL OR accounting IN ('fixed_asset', 'expense', 'off_balance', 'earlier')",
                         name="accounting"),
+        CheckConstraint("quantity >= 1", name="quantity"),
+        CheckConstraint("year_made IS NULL OR year_made BETWEEN 1900 AND 2100", name="year_made"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), index=True)
-    number: Mapped[str] = mapped_column(String(30))  # инвентарный номер
+    number: Mapped[str] = mapped_column(String(30))  # инвентарный номер системы («ИН-000001»)
+    # количество в карточке (30.1): мелочь одной строки (противни, полки) — одна карточка; цена — за штуку
+    quantity: Mapped[int] = mapped_column(BigInteger, default=1, server_default="1")
+    # другие номера (30.1): бухгалтерии («БП-001412»), 1С, лизингодателя; заводской — serial_number
+    accounting_number: Mapped[str] = mapped_column(String(50), default="", server_default="")
+    onec_number: Mapped[str] = mapped_column(String(50), default="", server_default="")
+    lessor_number: Mapped[str] = mapped_column(String(50), default="", server_default="")
+    year_made: Mapped[int | None] = mapped_column(SmallInteger)
+    supplier_id: Mapped[int | None] = mapped_column(ForeignKey("counterparties.id", ondelete="SET NULL"))
+    pledge_id: Mapped[int | None] = mapped_column(ForeignKey("asset_pledges.id", ondelete="SET NULL"), index=True)
     name: Mapped[str] = mapped_column(String(255))
     category_id: Mapped[int | None] = mapped_column(ForeignKey("asset_categories.id", ondelete="RESTRICT"))
     ownership: Mapped[str] = mapped_column(String(10), default="own", server_default="own")
@@ -86,6 +99,29 @@ class AssetItem(Base):
     accounting_operation_id: Mapped[int | None] = mapped_column(ForeignKey("operations.id", ondelete="SET NULL"))
     # приёмка по заявке на имущество (шаг 19.3)
     receipt_id: Mapped[int | None] = mapped_column(ForeignKey("asset_receipts.id", ondelete="SET NULL"), index=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AssetPledge(Base):
+    """Залог имущества (30.1): залогодержатель (банк), договор залога, сумма обязательства; имущество — pledge_id."""
+
+    __tablename__ = "asset_pledges"
+    __table_args__ = (
+        CheckConstraint("status IN ('proposed', 'active', 'closed')", name="status"),
+        CheckConstraint("amount IS NULL OR amount >= 0", name="amount"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), index=True)
+    counterparty_id: Mapped[int] = mapped_column(ForeignKey("counterparties.id", ondelete="RESTRICT"))
+    legal_entity_id: Mapped[int | None] = mapped_column(ForeignKey("legal_entities.id", ondelete="RESTRICT"))
+    number: Mapped[str] = mapped_column(String(100), default="", server_default="")
+    pledge_date: Mapped[date | None] = mapped_column(Date)
+    amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    status: Mapped[str] = mapped_column(String(10), default="active", server_default="active")
+    closed_on: Mapped[date | None] = mapped_column(Date)
+    note: Mapped[str] = mapped_column(String(2000), default="", server_default="")
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

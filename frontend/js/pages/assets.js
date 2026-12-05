@@ -8,6 +8,7 @@ import { assetTransfersTab, transferForm } from "./assettransfers.js";
 import { assetDisposalsTab, disposalForm } from "./assetdisposals.js";
 import { activeInventory, assetInventoryTab, markInActive } from "./assetinventory.js";
 import { assetLeasingTab } from "./assetleasing.js";
+import { assetPledgesTab } from "./assetpledges.js";
 import { loadReferences } from "./journal.js";
 
 const ORG_KEY = "uchet3_org";
@@ -51,7 +52,7 @@ export async function renderAssets(view) {
   const summary = el("p", { class: "muted" });
   // вкладки: реестр единиц и заявки на имущество (шаг 19.2)
   const TAB_KEY = "uchet3_assets_tab";
-  let tab = ["requests", "leasing", "transfers", "disposals", "inventory"].includes(recall(TAB_KEY)) ? recall(TAB_KEY) : "registry";
+  let tab = ["requests", "leasing", "pledges", "transfers", "disposals", "inventory"].includes(recall(TAB_KEY)) ? recall(TAB_KEY) : "registry";
   const tabBar = el("div", { class: "tabs", role: "tablist" });
   const registryBox = el("div");
   const requestsBox = el("div");
@@ -59,9 +60,10 @@ export async function renderAssets(view) {
   const disposalsBox = el("div");
   const inventoryBox = el("div");
   const leasingBox = el("div");
+  const pledgesBox = el("div");
   view.replaceChildren(
     el("div", { class: "page-head" }, el("h1", {}, "Имущество"), el("label", { class: "inline" }, "Организация ", orgSelect)),
-    tabBar, registryBox, requestsBox, leasingBox, transfersBox, disposalsBox, inventoryBox,
+    tabBar, registryBox, requestsBox, leasingBox, pledgesBox, transfersBox, disposalsBox, inventoryBox,
   );
   registryBox.append(
     instruction("Каждая единица имущества — своя карточка с инвентарным номером, местом (ЦФО, склад), МОЛ и историей. "
@@ -74,7 +76,7 @@ export async function renderAssets(view) {
   );
 
   let ref = null;
-  const filters = { search: "", legal_entity_id: "", cfo_id: "", employee_id: "", category_id: "", status: "", ownership: "", lease_contract_id: "", mine: false };
+  const filters = { search: "", legal_entity_id: "", cfo_id: "", employee_id: "", category_id: "", status: "", ownership: "", lease_contract_id: "", pledge_id: "", mine: false };
   const canEdit = () => org.permissions.includes("assets_edit");
   // руководитель ЦФО и ЦФУ передают имущество своей ветки / своего ЦФУ (docs/TZ.md, «Детали 22.3»)
   const isHead = () => ["cfo_head", "executor_head"].includes(org.role);
@@ -84,9 +86,13 @@ export async function renderAssets(view) {
     selectableRows: "highlight",
     columns: [
       { formatter: "rowSelection", titleFormatter: "rowSelection", hozAlign: "center", headerSort: false, width: 44 },
-      { title: "Инв. №", field: "number", width: 120 },
-      { title: "Наименование", field: "name", widthGrow: 3, formatter: (c) => escape(c.getValue())
-        + (c.getRow().getData().serial_number ? `<div class="muted small">с/н ${escape(c.getRow().getData().serial_number)}</div>` : "") },
+      { title: "Инв. №", field: "number", width: 130, formatter: (c) => escape(c.getValue())
+        + (c.getRow().getData().accounting_number ? `<div class="muted small">${escape(c.getRow().getData().accounting_number)}</div>` : "") },
+      { title: "Наименование", field: "name", widthGrow: 3, formatter: (c) => {
+        const d = c.getRow().getData();
+        return escape(c.getValue()) + (d.quantity > 1 ? ` <b>× ${d.quantity} шт.</b>` : "")
+          + (d.serial_number ? `<div class="muted small">с/н ${escape(d.serial_number)}</div>` : "");
+      } },
       { title: "Категория", field: "category_name", widthGrow: 1 },
       { title: "Место", field: "cfo_name", widthGrow: 2, formatter: (c) => escape(c.getValue())
         + (c.getRow().getData().warehouse_name ? `<div class="muted small">${escape(c.getRow().getData().warehouse_name)}</div>` : "") },
@@ -95,7 +101,8 @@ export async function renderAssets(view) {
         formatter: (c) => `<span class="badge asset-${c.getRow().getData().status}">${escape(c.getValue())}</span>`
           + (c.getRow().getData().in_transfer ? '<div class="muted small">перемещается</div>' : "")
           + (c.getRow().getData().in_disposal ? '<div class="muted small">на выбытии</div>' : "") },
-      { title: "Владение", field: "ownership_title", width: 120 },
+      { title: "Владение", field: "ownership_title", width: 130, formatter: (c) => escape(c.getValue())
+        + (c.getRow().getData().pledge_name ? `<div class="muted small">залог: ${escape(c.getRow().getData().pledge_name)}</div>` : "") },
       { title: "Учёт", field: "accounting_title", width: 150, formatter: (c) => escape(c.getValue() || "—") },
       { title: "Цена, ₽", field: "purchase_price", width: 120, hozAlign: "right", formatter: (c) => (c.getValue() ? money(c.getValue()) : "") },
     ],
@@ -114,7 +121,7 @@ export async function renderAssets(view) {
       node.addEventListener("change", () => { filters[key] = node.value; load(); });
       return node;
     };
-    const search = el("input", { type: "search", placeholder: "Название, инв. или серийный №", value: filters.search, "aria-label": "Поиск имущества" });
+    const search = el("input", { type: "search", placeholder: "Название, инв., бухг., серийный №", value: filters.search, "aria-label": "Поиск имущества" });
     search.addEventListener("change", () => { filters.search = search.value.trim(); load(); });
     const mine = el("input", { type: "checkbox", checked: filters.mine, "aria-label": "Моё имущество" });
     mine.addEventListener("change", () => { filters.mine = mine.checked; load(); });
@@ -127,6 +134,7 @@ export async function renderAssets(view) {
       select("status", "Статус", [["", "Все статусы"], ...STATUSES]),
       select("ownership", "Владение", [["", "Любое владение"], ...OWNERSHIP]),
       ref.leases.length ? select("lease_contract_id", "Договор лизинга", options(ref.leases, (c) => c.label, "Все договоры лизинга")) : "",
+      ref.pledges.length ? select("pledge_id", "Залог", options(ref.pledges, (p) => p.label, "Залог — любой")) : "",
       el("label", { class: "check" }, mine, " Моё имущество"),
     );
     const fileInput = el("input", { type: "file", accept: ".xlsx", hidden: true, "aria-label": "Файл Excel с имуществом" });
@@ -154,15 +162,20 @@ export async function renderAssets(view) {
 
   async function loadRef() {
     const o = `/api/organizations/${org.id}`;
-    const [entities, cfos, warehouses, employees, categories, executors, contracts] = await Promise.all([
+    const [entities, cfos, warehouses, employees, categories, executors, contracts, counterparties, pledges] = await Promise.all([
       api.get(`${o}/legal-entities`), api.get(`${o}/cfos`), api.get(`${o}/warehouses`), api.get(`${o}/employees`),
       api.get(`${o}/asset-categories`), api.get(`${o}/executors`), api.get(`${o}/contracts`),
+      api.get(`${o}/counterparties`).catch(() => []), api.get(`${o}/asset-pledges`).catch(() => []),
     ]);
     const names = new Map(cfos.map((c) => [c.id, c.name]));
     const cfoLabel = new Map(cfos.map((c) => [c.id, String(c.path).split(".").map((id) => names.get(Number(id))).join(" / ")]));
     ref = { entities, cfos: cfos.filter((c) => c.is_active), cfoLabel, warehouses: warehouses.filter((w) => w.is_active),
       employees: employees.filter((e) => e.is_active), categories: categories.filter((c) => c.is_active),
       executors: executors.filter((e) => e.is_active),
+      counterparties: counterparties.filter((c) => c.is_active),
+      // залоги (30.1): действующие и предложенные — для выбора, все — для фильтра
+      pledges: pledges.map((p) => ({ ...p, label: `${p.counterparty_name}${p.number ? `, № ${p.number}` : ""}`
+        + `${p.pledge_date ? ` от ${ruDate(p.pledge_date)}` : ""}${p.status === "active" ? "" : ` (${p.status_title.toLowerCase()})`}` })),
       // договоры лизинга (21.2): по каждому видно всё имущество договора
       leases: contracts.filter((c) => c.kind === "leasing").map((c) => ({ ...c,
         label: `№ ${c.number}${c.contract_date ? ` от ${ruDate(c.contract_date)}` : ""}${c.name ? ` ${c.name}` : ""}` })) };
@@ -177,7 +190,9 @@ export async function renderAssets(view) {
       return;
     }
     const total = rows.reduce((s, r) => s + (r.purchase_price ? 1 : 0), 0);
-    summary.textContent = `Единиц: ${rows.length}${total < rows.length ? ` (без цены: ${rows.length - total})` : ""}`;
+    const pieces = rows.reduce((s, r) => s + (r.quantity || 1), 0);
+    summary.textContent = `Карточек: ${rows.length}${pieces > rows.length ? `, штук: ${pieces}` : ""}`
+      + `${total < rows.length ? ` (без цены: ${rows.length - total})` : ""}`;
     await table.setData(rows);
     renderBulk();
   }
@@ -192,7 +207,15 @@ export async function renderAssets(view) {
       { name: "lease_contract_id", label: "Договор лизинга", type: "select", options: options(ref.leases, (c) => c.label),
         hint: "С договором владение — «лизинг»" },
       { name: "legal_entity_id", label: "Юрлицо", type: "select", options: options(ref.entities, (e) => e.short_name) },
-      { name: "serial_number", label: "Серийный (заводской) номер" },
+      { name: "quantity", label: "Штук в карточке", type: "number",
+        hint: "Мелочь одной строкой (противни, полки) — одна карточка на несколько штук; цена — за штуку" },
+      { name: "serial_number", label: "Серийный (заводской, идентификационный) номер" },
+      { name: "accounting_number", label: "Инв. № бухгалтерии", placeholder: "БП-001412" },
+      { name: "onec_number", label: "Инв. № 1С" },
+      { name: "lessor_number", label: "Инв. № лизингодателя" },
+      { name: "year_made", label: "Год выпуска", type: "number" },
+      { name: "supplier_id", label: "Поставщик", type: "select", options: options(ref.counterparties, (c) => c.name) },
+      { name: "pledge_id", label: "Залог", type: "select", options: options(ref.pledges.filter((p) => p.status !== "closed" || p.id === item?.pledge_id), (p) => p.label, "— не в залоге —") },
       { name: "cfo_id", label: "Место (ЦФО)", type: "select", options: options(ref.cfos, (c) => ref.cfoLabel.get(c.id)) },
       { name: "warehouse_id", label: "Склад", type: "select", options: options(ref.warehouses, (w) => w.name) },
       { name: "employee_id", label: "МОЛ", type: "select", options: options(ref.employees, (e) => e.full_name) },
@@ -212,7 +235,7 @@ export async function renderAssets(view) {
       fields: itemFields(item, creating),
       values: item ? { ...Object.fromEntries(Object.entries(item).map(([k, v]) => [k, v === null ? "" : String(v)])),
         purchase_price: item.purchase_price ? money(item.purchase_price) : "" }
-        : { count: "1", ownership: "own", status: "stock" },
+        : { count: "1", quantity: "1", ownership: "own", status: "stock" },
       submitText: creating ? "Создать" : "Сохранить",
       onSubmit: async (v) => {
         const body = {
@@ -221,6 +244,9 @@ export async function renderAssets(view) {
           warehouse_id: idOrNull(v.warehouse_id), employee_id: idOrNull(v.employee_id), status: v.status,
           purchase_price: v.purchase_price ? parseNumber(v.purchase_price) : null, acquired_on: v.acquired_on || null,
           note: v.note ?? "", lease_contract_id: idOrNull(v.lease_contract_id),
+          quantity: Number(v.quantity || 1), accounting_number: v.accounting_number ?? "", onec_number: v.onec_number ?? "",
+          lessor_number: v.lessor_number ?? "", year_made: v.year_made ? Number(v.year_made) : null,
+          supplier_id: idOrNull(v.supplier_id), pledge_id: idOrNull(v.pledge_id),
         };
         if (creating) {
           const created = await api.post(`/api/organizations/${org.id}/asset-items`, { ...body, count: Number(v.count || 1) });
@@ -315,7 +341,11 @@ export async function renderAssets(view) {
       el("h2", {}, `${item.number} — ${item.name}`),
       el("table", { class: "recon request-card" }, el("tbody", {},
         field("Статус", item.status_title), field("Категория", item.category_name), field("Владение", item.ownership_title),
-        field("Юрлицо", item.legal_entity_name), field("Серийный №", item.serial_number), field("Место", item.cfo_name),
+        field("Количество", item.quantity > 1 ? `${item.quantity} шт.` : ""),
+        field("Юрлицо", item.legal_entity_name), field("Серийный №", item.serial_number),
+        field("Инв. № бухгалтерии", item.accounting_number), field("Инв. № 1С", item.onec_number),
+        field("Инв. № лизингодателя", item.lessor_number), field("Год выпуска", item.year_made ? String(item.year_made) : ""),
+        field("Поставщик", item.supplier_name), field("Залог", item.pledge_name), field("Место", item.cfo_name),
         field("Склад", item.warehouse_name), field("МОЛ", item.employee_name),
         field("Цена приобретения", item.purchase_price ? `${money(item.purchase_price)} ₽` : ""),
         field("Дата приобретения", item.acquired_on ? ruDate(item.acquired_on) : ""),
@@ -520,8 +550,10 @@ export async function renderAssets(view) {
         { name: "category_id", label: "Категория", type: "select", options: keep(ref.categories, (c) => c.name) },
         { name: "status", label: "Статус", type: "select", options: [[KEEP, "— не менять —"], ...STATUSES.filter(([k]) => k !== "disposed")] },
         { name: "lease_contract_id", label: "Договор лизинга", type: "select", options: keep(ref.leases, (c) => c.label) },
+        { name: "pledge_id", label: "Залог", type: "select",
+          options: [[KEEP, "— не менять —"], ...options(ref.pledges.filter((p) => p.status !== "closed"), (p) => p.label, "— снять с залога —")] },
       ],
-      values: { cfo_id: KEEP, warehouse_id: KEEP, employee_id: KEEP, category_id: KEEP, status: KEEP, lease_contract_id: KEEP },
+      values: { cfo_id: KEEP, warehouse_id: KEEP, employee_id: KEEP, category_id: KEEP, status: KEEP, lease_contract_id: KEEP, pledge_id: KEEP },
       submitText: "Применить",
       onSubmit: async (v) => {
         const body = { ids: selected.map((r) => r.id) };
@@ -564,13 +596,24 @@ export async function renderAssets(view) {
       toast(err.message, "error");
     }
   } });
+  const pledgesTab = assetPledgesTab(pledgesBox, { org: () => org, canEdit,
+    changed: async () => { await loadRef(); renderFilters(); }, showItems: async (pledgeId) => {
+    await loadRef();
+    Object.keys(filters).forEach((k) => { filters[k] = k === "mine" ? false : ""; });
+    filters.pledge_id = String(pledgeId);
+    renderFilters();
+    tab = "registry";
+    remember(TAB_KEY, tab);
+    await load();
+    await showTab();
+  } });
   // «Лизинг» — тем, кто видит учёт, кроме руководителя ЦФО (21.2)
   const canLeasing = () => org.permissions.includes("view") && !org.restricted;
   function renderTabs() {
     if (onlyRequests()) tab = "requests";
-    if (tab === "leasing" && !canLeasing()) tab = "registry";
-    const all = [["registry", "Реестр"], ["requests", "Заявки на имущество"], ["leasing", "Лизинг"], ["transfers", "Перемещения"], ["disposals", "Выбытие"], ["inventory", "Инвентаризация"]];
-    tabBar.replaceChildren(...all.filter(([k]) => (!onlyRequests() || k === "requests") && (k !== "leasing" || canLeasing())).map(([k, t]) => el("button", {
+    if (["leasing", "pledges"].includes(tab) && !canLeasing()) tab = "registry";
+    const all = [["registry", "Реестр"], ["requests", "Заявки на имущество"], ["leasing", "Лизинг"], ["pledges", "Залоги"], ["transfers", "Перемещения"], ["disposals", "Выбытие"], ["inventory", "Инвентаризация"]];
+    tabBar.replaceChildren(...all.filter(([k]) => (!onlyRequests() || k === "requests") && (!["leasing", "pledges"].includes(k) || canLeasing())).map(([k, t]) => el("button", {
       type: "button", role: "tab", class: `tab${k === tab ? " active" : ""}`,
       onclick: () => { tab = k; remember(TAB_KEY, k); showTab(); },
     }, t)));
@@ -580,12 +623,14 @@ export async function renderAssets(view) {
     registryBox.hidden = tab !== "registry";
     requestsBox.hidden = tab !== "requests";
     leasingBox.hidden = tab !== "leasing";
+    pledgesBox.hidden = tab !== "pledges";
     transfersBox.hidden = tab !== "transfers";
     disposalsBox.hidden = tab !== "disposals";
     inventoryBox.hidden = tab !== "inventory";
     if (tab !== "inventory") inventory.hide();
     if (tab === "requests") await requests.show();
     else if (tab === "leasing") await leasingTab.show();
+    else if (tab === "pledges") await pledgesTab.show();
     else if (tab === "transfers") await transfers.show();
     else if (tab === "disposals") await disposals.show();
     else if (tab === "inventory") await inventory.show();

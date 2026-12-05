@@ -533,3 +533,7 @@ table.receipt-lines tr.clickable:hover { background: var(--hover, rgba(0,0,0,.04
 .tabulator-row.anomaly-up .tabulator-cell[tabulator-field="dev"] { color: #a12622; font-weight: 600; }
 .tabulator-row.anomaly-down .tabulator-cell[tabulator-field="dev"] { color: #1c6b34; font-weight: 600; }
 input.short { width: 70px; }
+
+/* залоги имущества (30.1) */
+table.pledges td:last-child { white-space: nowrap; }
+table.pledges td:last-child button.link { margin-right: 10px; }
