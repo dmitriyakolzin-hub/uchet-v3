@@ -1001,7 +1001,11 @@ export async function renderCalendar(view) {
       + "контрагент) для выбранного юрлица. Срок оплаты — дата накладной + отсрочка из договора, лимит задолженности — "
       + "тоже в договоре. «Запланировать оплату» создаёт заявку (финансовый менеджер → финансовый директор): сумма "
       + "закрывает отмеченные накладные (или все) от старых к новым, можно оплатить частично. Поставщик — юрлицо группы: "
-      + "оплата без согласования, у получателя появится поступление."),
+      + "оплата без согласования, у получателя появится поступление.",
+      el("br"),
+      "Накладные, оплаченные без заявки (например, до начала работы в календаре): «Оплачено до даты…» — все накладные "
+      + "с датой не позже указанной (юрлицо — из фильтра), «Отметить выбранные оплаченными» — отмеченные флажками. "
+      + "Оплаченным считается остаток, который не запланирован заявками; отметку можно снять у накладной."),
     el("div", { class: "filters" }, supEntity, supSearch,
       el("label", { class: "check" }, supOpen, " только неоплаченные"),
       el("button", { type: "button", onclick: () => {
@@ -1015,6 +1019,8 @@ export async function renderCalendar(view) {
         onclick: () => api.download(`/api/organizations/${org.id}/supplier-invoices/template.xlsx`, "supplier_invoices.xlsx")
           .catch((err) => toast(err.message, "error")) }, "Скачать шаблон"),
       el("button", { type: "button", class: "secondary", onclick: () => invoiceForm(null, null) }, "+ Накладная"),
+      el("button", { type: "button", class: "secondary", onclick: () => markPaidForm(true) }, "Оплачено до даты…"),
+      el("button", { type: "button", class: "secondary", onclick: () => markPaidForm(false) }, "Отметить выбранные оплаченными"),
       el("button", { type: "button", class: "secondary", onclick: () => {
         for (const g of supData?.groups ?? []) supExpanded.add(`${g.legal_entity_id}:${g.counterparty_id}`);
         renderSuppliers();
@@ -1096,7 +1102,10 @@ export async function renderCalendar(view) {
         el("td", {}, `${inv.kind === "advance" ? "Аванс" : "Накладная"} № ${inv.number}`, el("div", { class: "muted" }, `от ${date(inv.doc_date)}`)),
         el("td", {}, `срок ${date(inv.due_date)}`, inv.overdue_days ? el("div", { class: "gap-note" }, `просрочено ${inv.overdue_days} дн.`) : null),
         el("td", { class: "num" }, money(inv.amount)),
-        el("td", { class: "num" }, Number(inv.paid) > 0 ? `оплачено ${money(inv.paid)}` : ""),
+        el("td", { class: "num" }, Number(inv.paid) > 0 ? `оплачено ${money(inv.paid)}` : "",
+          Number(inv.paid_manually) > 0 ? el("div", { class: "small muted" },
+            `без заявки${inv.paid_manually_on ? ` ${date(inv.paid_manually_on)}` : ""} `,
+            el("button", { type: "button", class: "link", onclick: () => unmarkPaid(inv) }, "снять")) : null),
         el("td", {}, ...inv.payments.map((p) => el("div", { class: "small" },
           `заявка № ${p.number} · ${date(p.pay_date)} · ${money(p.amount)} · ${p.status_title}`))),
         el("td", { class: "num" }, money(inv.remaining)),
@@ -1115,6 +1124,69 @@ export async function renderCalendar(view) {
       el("thead", {}, el("tr", {}, ...["", "Документ", "Срок оплаты", "Сумма", "Оплачено", "Заявки на оплату", "Остаток", ""]
         .map((t) => el("th", {}, t)))),
       el("tbody", {}, ...body)));
+  }
+
+  // отметка «оплачено» без заявки (docs/TZ.md, раздел 37, «Детали 29.4»)
+  function markPaidForm(byDate) {
+    const ids = [...supList.querySelectorAll("input[data-id]:checked")].map((b) => Number(b.dataset.id));
+    if (!byDate && !ids.length) {
+      toast("Раскройте контрагентов и отметьте накладные флажками", "error");
+      return;
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const through = el("input", { type: "date", name: "through", value: today });
+    const paidOn = el("input", { type: "date", name: "paid_on", value: today });
+    const info = el("p", { class: "muted" });
+    const apply = el("button", { type: "button", disabled: true }, "Отметить");
+    const close = el("button", { type: "button", class: "secondary" }, "Отмена");
+    const entity = ref.entities.find((e) => String(e.id) === supFilter.legal_entity_id);
+    const dialog = el("dialog", { class: "dialog" },
+      el("h2", {}, byDate ? "Оплачено до даты" : `Отметить оплаченными: ${ids.length}`),
+      el("div", { class: "form" },
+        byDate ? el("label", {}, "Накладные с датой по") : null, byDate ? through : null,
+        el("label", {}, "Дата оплаты"), paidOn),
+      el("p", { class: "small" }, byDate ? `Юрлицо: ${entity ? entity.short_name : "все"}.` : ""),
+      info, el("div", { class: "form-actions" }, close, apply));
+    document.body.append(dialog);
+    close.addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => dialog.remove());
+    const body = (dryRun) => ({ dry_run: dryRun, paid_on: paidOn.value, ...(byDate
+      ? { through: through.value, legal_entity_id: supFilter.legal_entity_id ? Number(supFilter.legal_entity_id) : null }
+      : { invoice_ids: ids }) });
+    async function preview() {
+      apply.disabled = true;
+      try {
+        const r = await api.post(`/api/organizations/${org.id}/supplier-invoices/mark-paid`, body(true));
+        info.textContent = `Будут отмечены: ${r.invoices} накладн. на ${money(r.amount)} ₽`
+          + (r.skipped ? `. Пропущены (остаток уже в заявках): ${r.skipped}` : "");
+        apply.disabled = !r.invoices;
+      } catch (err) {
+        info.textContent = err.message;
+      }
+    }
+    through.addEventListener("change", preview);
+    apply.addEventListener("click", async () => {
+      try {
+        const r = await api.post(`/api/organizations/${org.id}/supplier-invoices/mark-paid`, body(false));
+        dialog.close();
+        toast(`Отмечено оплаченными: ${r.invoices} на ${money(r.amount)} ₽`);
+        await loadSuppliers();
+      } catch (err) {
+        info.textContent = err.message;
+      }
+    });
+    dialog.showModal();
+    preview();
+  }
+
+  async function unmarkPaid(inv) {
+    if (!confirm(`Снять отметку «оплачено» у накладной № ${inv.number}?`)) return;
+    try {
+      await api.post(`/api/organizations/${org.id}/supplier-invoices/unmark-paid`, { invoice_ids: [inv.id] });
+      await loadSuppliers();
+    } catch (err) {
+      toast(err.message, "error");
+    }
   }
 
   // накладная вручную: добавить или поправить (финансовый менеджер, финансовый директор, администратор)

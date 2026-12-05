@@ -1875,6 +1875,23 @@ with sync_playwright() as p:
     expect(page.locator(".toast")).to_contain_text("на согласовании")
     expect(page.locator("table.suppliers tr[data-invoice='Н-502']")).to_contain_text("1 000,00")  # 7 000 + 1 000 из 3 000
     page.screenshot(path=f"{OUT}/36_suppliers.png", full_page=True)
+    # шаг 29.4: отметить оплаченной без заявки — остаток Н-502 (2 000), снять отметку
+    page.locator("table.suppliers tr[data-invoice='Н-502'] input[type=checkbox]").check()
+    page.click("button:has-text('Отметить выбранные оплаченными')")
+    d = page.locator("dialog[open]")
+    expect(d).to_contain_text("Будут отмечены: 1 накладн. на 2 000,00")
+    d.locator("button", has_text="Отметить").click()
+    expect(page.locator(".toast")).to_contain_text("Отмечено оплаченными: 1")
+    page.locator("label", has_text="только неоплаченные").locator("input").uncheck()
+    row = page.locator("table.suppliers tr[data-invoice='Н-502']")
+    group = page.locator("table.suppliers tr.week-row", has_text="Поставщик Плюс")
+    if not row.count():
+        group.locator(".tree-toggle").click()
+    expect(row).to_contain_text("без заявки")
+    page.screenshot(path=f"{OUT}/36_suppliers_paid.png", full_page=True)
+    page.once("dialog", lambda dlg: dlg.accept())
+    row.locator("button", has_text="снять").click()
+    expect(row).not_to_contain_text("без заявки")
     page.click("button.tab:has-text('Заявки')")
 
     # дашборд (шаг 26.1): деньги — карточки, графики остатка и поступлений/выплат, счета и кассы

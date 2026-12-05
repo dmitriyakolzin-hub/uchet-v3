@@ -272,7 +272,8 @@ def states(db: Session, invoices: list[SupplierInvoice]) -> list[InvoiceState]:
     for inv in invoices:
         contract = contracts.get(inv.contract_id)
         deferral = contract.deferral_days if contract is not None and inv.kind == "invoice" else None
-        result[inv.id] = InvoiceState(inv, inv.doc_date + dt.timedelta(days=deferral or 0))
+        result[inv.id] = InvoiceState(inv, inv.doc_date + dt.timedelta(days=deferral or 0),
+                                      paid=inv.paid_manually or ZERO)
     rows = db.execute(select(SupplierPayment, PaymentRequest).join(PaymentRequest, PaymentRequest.id == SupplierPayment.request_id)
                       .where(SupplierPayment.invoice_id.in_(result)).order_by(PaymentRequest.pay_date, PaymentRequest.id)).all()
     for alloc, req in rows:
@@ -349,3 +350,65 @@ def release(db: Session, req: PaymentRequest) -> None:
     """Заявку отклонили — накладные снова ждут оплаты (связи удаляются)."""
     for alloc in db.scalars(select(SupplierPayment).where(SupplierPayment.request_id == req.id)):
         db.delete(alloc)
+
+
+# --- Отметка «оплачено» без заявки (docs/TZ.md, раздел 37, «Детали 29.4») ---
+
+
+@dataclass
+class MarkResult:
+    invoices: int = 0
+    amount: Decimal = ZERO
+    skipped: int = 0  # остаток уже запланирован заявками — не отмечаются
+    ids: list[int] = field(default_factory=list)
+
+
+def mark_paid(db: Session, organization_id: int, user: User, paid_on: dt.date, invoice_ids: list[int] | None = None,
+              through: dt.date | None = None, legal_entity_id: int | None = None,
+              counterparty_id: int | None = None) -> MarkResult:
+    """Отметить накладные оплаченными (оплата прошла мимо заявок — например, до запуска календаря): остаток, не
+    запланированный заявками, считается оплаченным. Отмеченные — по номерам или все с датой не позже through."""
+    if not invoice_ids and through is None:
+        raise SupplierError("Отметьте накладные или укажите дату")
+    query = select(SupplierInvoice).where(SupplierInvoice.organization_id == organization_id)
+    if invoice_ids:
+        query = query.where(SupplierInvoice.id.in_(invoice_ids))
+    if through is not None:
+        query = query.where(SupplierInvoice.doc_date <= through)
+    if legal_entity_id:
+        query = query.where(SupplierInvoice.legal_entity_id == legal_entity_id)
+    if counterparty_id:
+        query = query.where(SupplierInvoice.counterparty_id == counterparty_id)
+    invoices = list(db.scalars(query))
+    if invoice_ids and len(invoices) != len(set(invoice_ids)):
+        raise SupplierError("Накладная не найдена")
+    result = MarkResult()
+    for st in states(db, invoices):
+        if st.remaining <= 0:
+            if st.debt > 0:
+                result.skipped += 1
+            continue
+        inv = st.invoice
+        result.invoices += 1
+        result.amount += st.remaining
+        result.ids.append(inv.id)
+        inv.paid_manually += st.remaining
+        inv.paid_manually_on = paid_on
+        inv.paid_manually_by = user.id
+    db.flush()
+    return result
+
+
+def unmark_paid(db: Session, organization_id: int, invoice_ids: list[int]) -> int:
+    invoices = list(db.scalars(select(SupplierInvoice).where(SupplierInvoice.organization_id == organization_id,
+                                                             SupplierInvoice.id.in_(invoice_ids))))
+    if len(invoices) != len(set(invoice_ids)):
+        raise SupplierError("Накладная не найдена")
+    count = 0
+    for inv in invoices:
+        if inv.paid_manually > 0:
+            count += 1
+        inv.paid_manually = ZERO
+        inv.paid_manually_on = inv.paid_manually_by = None
+    db.flush()
+    return count
