@@ -39,6 +39,7 @@ from app.api import (
     staff,
     dashboard,
     plan_norms,
+    purchases,
     references,
     registry,
     reports,
@@ -90,6 +91,7 @@ def create_app() -> FastAPI:
     app.include_router(periodic.router)
     app.include_router(registry.router)
     app.include_router(suppliers.router)
+    app.include_router(purchases.router)
     app.include_router(assets.router)
     app.include_router(asset_requests.router)
     app.include_router(leasing.router)

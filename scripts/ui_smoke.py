@@ -52,7 +52,7 @@ with sync_playwright() as p:
     page.on("pageerror", lambda e: errors.append(str(e)))
 
     login(page, "admin", "admin-pass-123")
-    expect(page.locator("#nav a")).to_have_count(20)
+    expect(page.locator("#nav a")).to_have_count(21)
     expect(page.locator("#nav a.active")).to_have_text("Журнал операций")  # открывается первым
     page.click("#nav a[data-page=organizations]")
 
@@ -1563,6 +1563,39 @@ with sync_playwright() as p:
     expect(page.locator(".toast")).to_contain_text("Регламентная операция создана")
     page.locator("dialog[open] button", has_text="Закрыть").click()
 
+    # шаг 29.1: «Закупки» — загрузка приходных накладных: проверка без сохранения, загрузка, карточка накладной
+    receipts_path = f"{OUT}/receipts.xlsx"
+    xlsx(receipts_path, [["Образ: Приходная накладная"], [],
+                         ["Дата", "Номер", "Вход. номер", "Вход. дата", "Поставщик (наименование)", "Склад (наименование)",
+                          "Номенклатура (код)", "Номенклатура (наименование)", "Количество", "Цена с НДС", "Сумма с НДС",
+                          "Сумма НДС", "Единица измерения (название)", "Тара (название)"],
+                         [f"{day(3)} 09:00:00", "900001", "12", day(3), "Мельница ООО", "Склад Основной", "M-1",
+                          "Мука пшеничная", 100, 1425, 2850, 0, "кг", "мешок 50 кг"],
+                         [f"{day(3)} 09:00:00", "900001", "12", day(3), "Мельница ООО", "Склад Основной", "M-2",
+                          "Сахар", 10, 80, 800, 0, "кг", None],
+                         [None, None, None, None, None, None, None, None, 110, 1505, 3650]])
+    page.click("#nav a[data-page=purchases]")
+    expect(page.locator("h1", has_text="Закупки")).to_be_visible()
+    page.click("button:has-text('Загрузить накладные…')")
+    d = page.locator("dialog[open]", has_text="Загрузка приходных накладных")
+    d.locator("input[type=file]").set_input_files(receipts_path)
+    d.locator("button", has_text="Проверить файл").click()
+    expect(d).to_contain_text("Ничего не сохранено")
+    expect(d).to_contain_text("Будет: новых накладных 1")
+    expect(d).to_contain_text("Новые товары: 2")
+    d.locator("button", has_text="Загрузить").last.click()
+    expect(d).to_contain_text("Загрузка закончена")
+    expect(d).to_contain_text("Операций журнала: 1")
+    d.locator("button", has_text="Закрыть").click()
+    row = page.locator(".tabulator-row", has_text="900001")
+    expect(row).to_contain_text("Мельница ООО")
+    expect(row).to_contain_text("черновик")
+    row.click()
+    d = page.locator("dialog[open]", has_text="Накладная № 900001")
+    expect(d.locator("tr", has_text="Мука пшеничная")).to_contain_text("28,50")  # цена за кг, а не за мешок
+    page.screenshot(path=f"{OUT}/29_purchases.png", full_page=True)
+    d.locator("button", has_text="Закрыть").click()
+
     page.click("#nav a[data-page=closing]")
     expect(page.locator(".closing-status")).to_have_text("Период не закрыт")
     expect(page.locator("tr", has_text="Оплата аренды")).to_contain_text("сразу")
@@ -1878,7 +1911,7 @@ with sync_playwright() as p:
     # вход под CEO
     page.click("#logout")
     login(page, "ceo", "ceo-password-1")
-    expect(page.locator("#nav a")).to_have_count(19)  # нет «Пользователи»
+    expect(page.locator("#nav a")).to_have_count(20)  # нет «Пользователи»
     page.click("#nav a[data-page=organizations]")
     expect(page.locator("text=Добавить организацию")).to_have_count(0)
     expect(page.locator(".tabulator").first.locator(".tabulator-row")).to_have_count(1)  # видит только свою
