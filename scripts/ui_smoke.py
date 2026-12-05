@@ -1566,6 +1566,11 @@ with sync_playwright() as p:
     page.click("#nav a[data-page=closing]")
     expect(page.locator(".closing-status")).to_have_text("Период не закрыт")
     expect(page.locator("tr", has_text="Оплата аренды")).to_contain_text("сразу")
+    # шаг 28.11: «Аренда из журнала…» — окно с регламентными операциями и периодическими платежами
+    page.click("button:has-text('Аренда из журнала…')")
+    d = page.locator("dialog[open]", has_text="Аренда из журнала")
+    expect(d.locator("h3", has_text="Периодические платежи")).to_be_visible()
+    d.locator("button", has_text="Отмена").click()
     # ЦФО и ЦФУ правила (шаг 24.1): у оплаты с расчётного счёта ЦФО не ведётся — понятная ошибка
     expect(page.locator("table thead", has_text="ЦФУ").first).to_be_visible()
     page.locator("tr", has_text="Оплата аренды").locator("button", has_text="Изменить").click()
