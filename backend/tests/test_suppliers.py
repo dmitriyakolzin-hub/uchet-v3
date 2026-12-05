@@ -198,3 +198,45 @@ def test_manual_invoice(client, env, make_user, db, headers_for):
     group = invoices(client, env)["groups"][0]
     assert (group["debt"], group["invoices"][0]["remaining"]) == ("9500.00", "5500.00")
     assert client.put(edit, headers=env["other"], json=body).status_code == 404
+
+
+def test_mark_paid(client, env, db):
+    """Отметка «оплачено» без заявки (docs/TZ.md, раздел 37, «Детали 29.4»)."""
+    url = f"{env['o']}/supplier-invoices"
+    made = []
+    for number, n, amount in [("П-1", -40, "1000"), ("П-2", -20, "2000"), ("П-3", -1, "3000")]:
+        resp = client.post(url, headers=env["h"], json={"legal_entity_id": env["le"].id, "counterparty_id": env["cp"]["id"],
+                                                         "number": number, "doc_date": days(n).isoformat(), "amount": amount})
+        assert resp.status_code == 201, resp.text
+        made.append(resp.json()["id"])
+    # по П-2 уже запланировано 500 — отмечается только остаток 1500
+    pay = client.post(f"{env['o']}/supplier-payments", headers=env["h"], json={
+        "legal_entity_id": env["le"].id, "counterparty_id": env["cp"]["id"], "pay_date": days(1).isoformat(),
+        "amount": "500", "invoice_ids": [made[1]]})
+    assert pay.status_code == 201, pay.text
+    mark = f"{url}/mark-paid"
+    body = {"paid_on": days(0).isoformat(), "through": days(-10).isoformat(), "legal_entity_id": env["le"].id}
+    preview = client.post(mark, headers=env["h"], json={**body, "dry_run": True}).json()
+    assert (preview["invoices"], preview["amount"]) == (2, "2500.00"), preview
+    assert invoices(client, env)["groups"][0]["remaining"] == "5500.00"  # проверка ничего не меняет
+    assert client.post(mark, headers=env["ceo"], json=body).status_code == 403
+    r = client.post(mark, headers=env["h"], json=body).json()
+    assert (r["invoices"], r["amount"]) == (2, "2500.00")
+    data = invoices(client, env, open_only=False)["groups"][0]
+    by = {i["number"]: i for i in data["invoices"]}
+    assert by["П-1"]["paid"] == "1000.00" and by["П-1"]["remaining"] == "0.00" and by["П-1"]["paid_manually_on"]
+    assert by["П-2"]["paid"] == "1500.00" and by["П-2"]["planned"] == "500.00"
+    # открытые: П-1 оплачена полностью и пропадает, у П-2 остаётся долг 500 (в заявке)
+    assert [i["number"] for i in invoices(client, env)["groups"][0]["invoices"]] == ["П-2", "П-3"]
+    again = client.post(mark, headers=env["h"], json=body).json()
+    assert again["invoices"] == 0 and again["skipped"] == 1  # П-2: остаток уже в заявке
+    # выбранные — флажками
+    r = client.post(mark, headers=env["h"], json={"paid_on": days(0).isoformat(), "invoice_ids": [made[2]]}).json()
+    assert r["invoices"] == 1 and r["amount"] == "3000.00"
+    # нельзя спланировать оплату отмеченной; снять отметку — снова в долгу
+    assert client.post(mark, headers=env["h"], json={"paid_on": days(0).isoformat()}).status_code == 422
+    resp = client.post(f"{url}/unmark-paid", headers=env["h"], json={"invoice_ids": [made[0], made[2]]})
+    assert resp.status_code == 200 and resp.json()["invoices"] == 2
+    by = {i["number"]: i for i in invoices(client, env)["groups"][0]["invoices"]}
+    assert by["П-1"]["remaining"] == "1000.00" and by["П-3"]["paid"] == "0.00"
+    assert client.post(f"{url}/unmark-paid", headers=env["h"], json={"invoice_ids": [999999]}).status_code == 422

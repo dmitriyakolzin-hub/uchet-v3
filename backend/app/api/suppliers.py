@@ -47,6 +47,8 @@ class InvoiceOut(BaseModel):
     paid: Decimal
     planned: Decimal
     remaining: Decimal
+    paid_manually: Decimal
+    paid_manually_on: dt.date | None
     payments: list[PaymentRef]
 
 
@@ -125,6 +127,7 @@ def list_invoices(organization_id: int, user: CurrentUser, db: DbSession, legal_
                 id=st.invoice.id, contract_id=st.invoice.contract_id, kind=st.invoice.kind, number=st.invoice.number, doc_date=st.invoice.doc_date,
                 due_date=st.due, overdue_days=max(0, (today - st.due).days) if st.debt > 0 else 0,
                 amount=st.invoice.amount, paid=st.paid, planned=st.planned, remaining=st.remaining,
+                paid_manually=st.invoice.paid_manually, paid_manually_on=st.invoice.paid_manually_on,
                 payments=[PaymentRef(id=r.id, number=r.number, status=r.status, status_title=STATUS_TITLES[r.status],
                                      pay_date=r.pay_date, amount=a) for r, a in st.requests])
                 for st in sts]))
@@ -283,3 +286,55 @@ def plan_payment(organization_id: int, body: PlanIn, user: CurrentUser, db: DbSe
     db.commit()
     db.refresh(req)
     return _out(db, [req], False, user)[0]
+
+
+# --- Отметка «оплачено» без заявки (docs/TZ.md, раздел 37, «Детали 29.4») ---
+
+
+class MarkPaidIn(BaseModel):
+    paid_on: dt.date
+    invoice_ids: Annotated[list[int], Field(max_length=5000)] = []
+    through: dt.date | None = None  # все накладные с датой не позже
+    legal_entity_id: int | None = None
+    counterparty_id: int | None = None
+    dry_run: bool = False
+
+
+class MarkPaidOut(BaseModel):
+    invoices: int
+    amount: Decimal
+    skipped: int
+    dry_run: bool
+
+
+class UnmarkIn(BaseModel):
+    invoice_ids: Annotated[list[int], Field(min_length=1, max_length=5000)]
+
+
+@router.post("/organizations/{organization_id}/supplier-invoices/mark-paid", response_model=MarkPaidOut)
+def mark_paid(organization_id: int, body: MarkPaidIn, user: CurrentUser, db: DbSession):
+    """Отметить накладные оплаченными без заявки: отмеченные или все до даты; dry_run — только посчитать."""
+    get_organization_for(db, user, organization_id, Perm.POST)
+    try:
+        r = suppliers.mark_paid(db, organization_id, user, body.paid_on, body.invoice_ids or None, body.through,
+                                body.legal_entity_id, body.counterparty_id)
+    except suppliers.SupplierError as exc:
+        db.rollback()
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    if body.dry_run:
+        db.rollback()
+    else:
+        db.commit()
+    return MarkPaidOut(invoices=r.invoices, amount=r.amount, skipped=r.skipped, dry_run=body.dry_run)
+
+
+@router.post("/organizations/{organization_id}/supplier-invoices/unmark-paid")
+def unmark_paid(organization_id: int, body: UnmarkIn, user: CurrentUser, db: DbSession):
+    get_organization_for(db, user, organization_id, Perm.POST)
+    try:
+        count = suppliers.unmark_paid(db, organization_id, body.invoice_ids)
+    except suppliers.SupplierError as exc:
+        db.rollback()
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    db.commit()
+    return {"invoices": count}

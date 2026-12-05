@@ -132,6 +132,7 @@ class SupplierInvoice(Base):
     __table_args__ = (
         CheckConstraint("kind IN ('invoice', 'advance')", name="kind"),
         CheckConstraint("amount > 0", name="amount"),
+        CheckConstraint("paid_manually >= 0 AND paid_manually <= amount", name="paid_manually"),
         UniqueConstraint("legal_entity_id", "counterparty_id", "kind", "number", "doc_date",
                          name="uq_supplier_invoices_document"),
     )
@@ -145,6 +146,10 @@ class SupplierInvoice(Base):
     number: Mapped[str] = mapped_column(String(50))
     doc_date: Mapped[date] = mapped_column(Date)
     amount: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    # оплачено без заявки — отметка «оплачено» (docs/TZ.md, раздел 37, «Детали 29.4»)
+    paid_manually: Mapped[Decimal] = mapped_column(Numeric(18, 2), default=Decimal("0"), server_default="0")
+    paid_manually_on: Mapped[date | None] = mapped_column(Date)
+    paid_manually_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
