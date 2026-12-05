@@ -33,6 +33,7 @@ from app.services.ledger import select_lines, subtree
 
 ZERO = Decimal("0.00")
 DRILL_LIMIT = 1000
+DRILL_MAX = 50000  # «Показать все» и выгрузка расшифровки в Excel
 
 
 @dataclass(frozen=True)
@@ -233,7 +234,8 @@ class DrillResult:
 def drill(db: Session, f: ReportFilter, period: str, *, account_ids: list[int] | None = None,
           side: str | None = None, analytics: dict[str, int | None] | None = None,
           exclude_corr_account_ids: list[int] | None = None, opening: bool | None = None,
-          analytics_in: dict[str, list[int]] | None = None, intragroup: bool = False) -> DrillResult:
+          analytics_in: dict[str, list[int]] | None = None, intragroup: bool = False,
+          limit: int = DRILL_LIMIT) -> DrillResult:
     """period: opening — до начала периода, turnover — за период, closing — по конец периода."""
     bounds = {
         "opening": (None, f.date_from - dt.timedelta(days=1)),
@@ -256,7 +258,7 @@ def drill(db: Session, f: ReportFilter, period: str, *, account_ids: list[int] |
         select(lines, Operation.number, Operation.description)
         .join(Operation, Operation.id == lines.c.operation_id)
         .order_by(lines.c.op_date, Operation.number, lines.c.posting_id, lines.c.side.desc())
-        .limit(DRILL_LIMIT)
+        .limit(min(limit, DRILL_MAX))
     ).mappings().all()
     codes = dict(db.execute(select(Account.id, Account.code)).all())
     names = {kind: analytic_names(db, kind, [r[kind] for r in found]) for kind in ANALYTIC_COLUMNS}

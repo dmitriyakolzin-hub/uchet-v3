@@ -131,12 +131,25 @@ def test_drill_matches_report(client, data):
     resp = client.get(f"{data['o']}/reports/lines", headers=data["h"], params={**OCT, "a": ["bad:1"]})
     assert resp.status_code == 422
 
+    # 28.9: limit — сколько строк отдать, итоги — по всем; Excel с теми же условиями
+    some = drill(client, data, account_id=acc["60.01"], period="closing", limit=1)
+    assert (some["count"], len(some["rows"]), some["limit"], some["credit"]) == (closing["count"], 1, 1, "12000.00")
+    resp = client.get(f"{data['o']}/reports/lines", headers=data["h"], params={**OCT, "limit": 50001})
+    assert resp.status_code == 422
+    resp = client.get(f"{data['o']}/reports/lines.xlsx", headers=data["h"],
+                      params={**OCT, "account_id": acc["60.01"], "period": "closing"})
+    assert resp.status_code == 200
+    import io, openpyxl
+    ws = openpyxl.load_workbook(io.BytesIO(resp.content)).active
+    values = [[c for c in r] for r in ws.iter_rows(values_only=True)]
+    assert values[3][0] == "Дата" and values[-1][0] == "Итого" and str(values[-1][8]) == "12000"
+
 
 def test_reports_access(client, data):
     ceo = data["headers_for"](data["ceo"])
     other = data["headers_for"](data["other_fd"])
     assert len(get(client, data, "osv", h=ceo)["rows"]) == 4  # CEO видит отчёты
-    for path in ("osv", "lines", "osv.xlsx"):
+    for path in ("osv", "lines", "lines.xlsx", "osv.xlsx"):
         assert client.get(f"{data['o']}/reports/{path}", headers=other, params=OCT).status_code == 404
     # ЦФО чужой организации
     foreign_cfo = client.post(f"/api/organizations/{data['other'].id}/cfos", headers=other, json={"name": "Чужой"}).json()

@@ -511,3 +511,10 @@ table.year-model .sticky { min-width: 280px; max-width: 420px; }
 .anomaly-list li.anomaly-bad button { color: #912018; font-weight: 600; }
 .anomaly-list li.anomaly-neutral button { color: #93370d; font-weight: 600; }
 .compare-bar input.anomaly-threshold { width: 64px; min-width: 0; display: inline-block; padding: 2px 6px; margin: 0 2px; }
+
+/* окно расшифровки (28.9) */
+.drill-dialog .drill-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.drill-dialog .drill-head h2 { margin: 0; }
+.drill-dialog .drill-tools { display: flex; gap: 8px; }
+.drill-dialog { max-height: calc(100vh - 16px); overflow: hidden; }
+.drill-dialog.full { width: calc(100vw - 16px); max-width: none; height: calc(100vh - 16px); padding: 16px; }
