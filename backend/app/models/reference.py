@@ -15,6 +15,7 @@ from sqlalchemy import (
     Numeric,
     SmallInteger,
     String,
+    Text,
     UniqueConstraint,
     func,
     text,
@@ -260,3 +261,37 @@ class ContractPayment(Base):
     description: Mapped[str] = mapped_column(String(500), default="", server_default="")
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CounterpartyAlias(Base):
+    """Другое название контрагента — из выгрузок учётной программы (docs/TZ.md, «Детали 29.6»): загрузка накладных
+    и реестра «ПОСТАВЩИКИ» находит контрагента и по нему. `norm` — название без кавычек и формы собственности."""
+
+    __tablename__ = "counterparty_aliases"
+    __table_args__ = (UniqueConstraint("organization_id", "norm", name="uq_counterparty_aliases_norm"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"))
+    counterparty_id: Mapped[int] = mapped_column(ForeignKey("counterparties.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(500))
+    norm: Mapped[str] = mapped_column(String(500))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CounterpartyMerge(Base):
+    """История объединений и переименований контрагентов (docs/TZ.md, «Детали 29.6»)."""
+
+    __tablename__ = "counterparty_merges"
+    __table_args__ = (CheckConstraint("action IN ('merge', 'rename')", name="action"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    target_id: Mapped[int | None] = mapped_column(ForeignKey("counterparties.id", ondelete="SET NULL"))
+    target_name: Mapped[str] = mapped_column(String(255))
+    source_name: Mapped[str] = mapped_column(String(255))
+    source_inn: Mapped[str | None] = mapped_column(String(12))
+    action: Mapped[str] = mapped_column(String(10))
+    details: Mapped[str] = mapped_column(Text, default="", server_default="")
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

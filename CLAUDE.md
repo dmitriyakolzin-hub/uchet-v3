@@ -1241,3 +1241,11 @@
   на строку, события `imported`/`checked`, повтор по `import_key`, `update_existing`). API `app/api/asset_list_import.py`
   (ASSETS_EDIT + POST, `dry_run`). Интерфейс: «Загрузить общий список…» в реестре — окно `js/pages/assetlist.js`.
   Тест `test_asset_list_import.py` (вымышленный файл), ui_smoke дополнен. Тестов 476. Реальный файл (только в scratchpad): 2 663 карточки, 6 604 шт., 42 договора, без ошибок.
+- 2026-12-05 — 30.2 влита (PR 141); на сервере 985 карточек, загруженных не той кнопкой, удалены. Владелец заполнил
+  сопоставление поставщиков. Шаг 29.6 (ветка `etap-29-6-supplier-merge`), `docs/TZ.md`, раздел 37 «Детали 29.6».
+  Миграция 0081: `counterparty_aliases` (старые названия, уникальны в организации по `norm`), `counterparty_merges` (история).
+  `app/services/counterparty_merge.py`: `merge` (все внешние ключи на контрагента — через `Base.metadata`, образцы
+  регламентных правил, дубли накладных реестра), `rename`, `read_match`/`apply_match` (savepoint на строку),
+  `remember_name`; `suppliers._Lookup` ищет и по псевдонимам. API `app/api/counterparty_merge.py`. Интерфейс:
+  «Загрузить сопоставление…» и жёлтый блок новых поставщиков с «Это он» (`purchases.js`). Тестов 477, ui_smoke дополнен.
+
