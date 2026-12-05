@@ -31,6 +31,7 @@ from app.models.membership import Membership
 from app.models.note import Note, NoteLabel
 from app.models.organization import LegalEntity, Organization
 from app.models.price import InternalTransfer, InternalTransferLine, NomenclaturePrice
+from app.models.purchase import PurchaseReceipt, PurchaseReceiptLine
 from app.models.payroll import EmployeeSalary, PayoutLine, PayoutSheet, PayrollLine, PayrollRun
 from app.models.reference import (
     Bank,
@@ -114,6 +115,8 @@ __all__ = [
     "PeriodClosing",
     "PayoutLine",
     "PayoutSheet",
+    "PurchaseReceipt",
+    "PurchaseReceiptLine",
     "PayrollLine",
     "PayrollRun",
     "PlanChange",

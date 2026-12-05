@@ -518,3 +518,9 @@ table.year-model .sticky { min-width: 280px; max-width: 420px; }
 .drill-dialog .drill-tools { display: flex; gap: 8px; }
 .drill-dialog { max-height: calc(100vh - 16px); overflow: hidden; }
 .drill-dialog.full { width: calc(100vw - 16px); max-width: none; height: calc(100vh - 16px); padding: 16px; }
+
+/* Закупки: строки накладной (docs/TZ.md, раздел 37) */
+table.receipt-lines { width: 100%; border-collapse: collapse; }
+table.receipt-lines th, table.receipt-lines td { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+table.receipt-lines td.num { text-align: right; white-space: nowrap; }
+table.receipt-lines tfoot td { font-weight: 600; }

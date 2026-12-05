@@ -16,6 +16,7 @@ import { renderOpening } from "./pages/opening.js";
 import { renderOrganizations } from "./pages/organizations.js";
 import { renderPassword } from "./pages/password.js";
 import { renderPayroll } from "./pages/payroll.js";
+import { renderPurchases } from "./pages/purchases.js";
 import { renderReferences } from "./pages/references.js";
 import { renderReports } from "./pages/reports.js";
 import { renderUsers } from "./pages/users.js";
@@ -26,6 +27,7 @@ const PAGES = {
   dashboard: { title: "Дашборд", render: renderDashboard },
   money: { title: "Деньги", render: renderMoney },
   calendar: { title: "Платёжный календарь", render: renderCalendar },
+  purchases: { title: "Закупки", render: renderPurchases },
   opening: { title: "Начальные остатки", render: renderOpening },
   reports: { title: "Отчёты", render: renderReports },
   budgets: { title: "Бюджеты", render: renderBudgets },
