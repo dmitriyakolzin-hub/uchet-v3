@@ -150,6 +150,18 @@ export async function renderDebts(box, org) {
       el("div", { class: "quick-actions" },
         canEdit ? el("button", { type: "button", class: "secondary", onclick: () => fileInput.click() }, "Загрузить из Excel") : null,
         el("button", { type: "button", class: "secondary", onclick: () => api.download(`/api/debt-schedules/${s.id}/lines.xlsx`, `график ${s.name}.xlsx`) }, "Скачать в Excel"),
+        canEdit ? el("button", { type: "button", class: "secondary", onclick: async () => {
+          if (!confirm("Строки по сегодняшний день заменятся фактом из журнала, будущие строки останутся. Продолжить?")) return;
+          try {
+            const fresh = await api.post(`/api/debt-schedules/${s.id}/refresh-facts`);
+            toast("Факт обновлён из журнала");
+            dialog.close();
+            await reload();
+            openLines(fresh);
+          } catch (err) {
+            toast(err.message, "error");
+          }
+        } }, "Обновить факт из журнала") : null,
         canEdit ? el("button", { type: "button", class: "secondary", onclick: () => {
           const last = rows.at(-1)?.pay_date;
           let next = "";
@@ -211,6 +223,67 @@ export async function renderDebts(box, org) {
     });
   }
 
+  // Кредиты и лизинг из журнала (docs/TZ.md, раздел 36, «Детали 28.10»)
+  async function findForm() {
+    const nextYearEnd = `${new Date().getFullYear() + 1}-12`;
+    const horizonInput = el("input", { type: "month", value: nextYearEnd, "aria-label": "Прогноз по месяц" });
+    const tbody = el("tbody");
+    const status = el("p", { class: "muted" }, "Ищу…");
+    let found = [];
+    const entityName = new Map(refs.entities.map((e) => [e.id, e.short_name || e.full_name]));
+    const horizon = () => {
+      const [y, m] = (horizonInput.value || nextYearEnd).split("-").map(Number);
+      return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+    };
+    async function load() {
+      status.textContent = "Ищу…";
+      try {
+        found = await api.get(`/api/organizations/${org.id}/debt-schedules/candidates?horizon=${horizon()}`);
+      } catch (err) {
+        status.textContent = err.message;
+        return;
+      }
+      status.textContent = found.length
+        ? `Найдено: ${found.length}. Отметьте, по каким завести графики. Факт — из проведённых операций, прогноз — по последним платежам.`
+        : "В журнале не нашлось операций по счетам 66, 67 и оплат лизинга.";
+      tbody.replaceChildren(...found.map((c) => el("tr", { class: c.existing_id ? "muted" : "" },
+        el("td", {}, c.existing_id ? "есть" : el("input", { type: "checkbox", value: c.key, "aria-label": `Завести ${c.name}`,
+          checked: c.facts > 0 })),
+        el("td", {}, KINDS[c.kind]),
+        el("td", {}, c.name),
+        el("td", {}, entityName.get(c.legal_entity_id) ?? ""),
+        el("td", {}, c.first_date ? `${date(c.first_date)} – ${date(c.last_date)}` : "оплат нет"),
+        el("td", { class: "num" }, Number(c.total_draw) ? money(c.total_draw) : ""),
+        el("td", { class: "num" }, money(c.total_principal)),
+        el("td", { class: "num" }, Number(c.total_interest) ? money(c.total_interest) : ""),
+        el("td", { class: "num" }, c.balance === null ? "" : money(c.balance)),
+        el("td", {}, `${c.forecast ? `${c.forecast} мес.: ` : ""}${c.note}`))));
+    }
+    horizonInput.addEventListener("change", load);
+    const extra = el("div", {},
+      el("div", { class: "filters" }, el("label", {}, "Прогноз по ", horizonInput)),
+      status,
+      el("div", { class: "sheet-scroll", style: "max-height: 55vh" },
+        el("table", { class: "recon versions" },
+          el("thead", {}, el("tr", {}, ...["", "Вид", "Договор / кредитор", "Юрлицо", "Факт", "Получено", "Погашено / оплачено",
+            "Проценты", "Долг сейчас", "Прогноз"].map((t) => el("th", {}, t)))), tbody)),
+      el("small", { class: "muted" }, "Кредиты — проводки по счетам 66 и 67 (оплата со статьёй со словом «процент» — проценты). "
+        + "Лизинг — оплаты по договорам вида «Лизинг», лизингодателям (в названии «лизинг») и по статьям со словом «лизинг». "
+        + "Созданный график можно поправить руками; кнопка «Обновить факт из журнала» в графике подтянет новые платежи."));
+    const dialog = openForm({
+      title: "Кредиты и лизинг из журнала", fields: [], extra, submitText: "Завести графики",
+      onSubmit: async () => {
+        const keys = [...tbody.querySelectorAll("input[type=checkbox]:checked")].map((i) => i.value);
+        if (!keys.length) throw new Error("Отметьте хотя бы одну строку");
+        const made = await api.post(`/api/organizations/${org.id}/debt-schedules/from-journal`, { keys, horizon: horizon() });
+        toast(`Заведено графиков: ${made.length}. Проверьте статьи в карточке («Изменить») и строки («График»).`);
+        await reload();
+      },
+    });
+    dialog.classList.add("wide");
+    await load();
+  }
+
   function render() {
     const rows = schedules.map((s) => el("tr", { class: s.is_active ? "" : "muted" },
       el("td", {}, KINDS[s.kind]),
@@ -244,6 +317,7 @@ export async function renderDebts(box, org) {
       el("div", { class: "filters" },
         canEdit ? el("button", { type: "button", onclick: () => edit(null, "loan") }, "+ Кредит / займ") : null,
         canEdit ? el("button", { type: "button", onclick: () => edit(null, "leasing") }, "+ Лизинг") : null,
+        canEdit ? el("button", { type: "button", class: "secondary", onclick: () => findForm() }, "Найти в журнале…") : null,
         canEdit && schedules.length ? el("button", { type: "button", class: "secondary", onclick: () => layForm() }, "Заложить в план…") : null,
         el("button", { type: "button", class: "secondary", onclick: () => api.download("/api/debt-schedules/template.xlsx", "шаблон графика.xlsx") }, "Шаблон графика")),
       schedules.length

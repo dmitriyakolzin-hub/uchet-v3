@@ -16,7 +16,7 @@ from app.api.budgets import _get_version
 from app.api.deps import CurrentUser, DbSession
 from app.core.permissions import Perm
 from app.models import Budget, BudgetVersion, DebtSchedule, Operation, User
-from app.services import debts
+from app.services import debt_finder, debts
 from app.services.debts import DebtError
 from app.services.excel_import import XLSX_TYPE
 
@@ -244,6 +244,108 @@ def download_lines(schedule_id: int, user: CurrentUser, db: DbSession):
     s = _schedule(db, user, schedule_id, Perm.VIEW)
     return Response(debts.template_xlsx(s), media_type=XLSX_TYPE,
                     headers={"Content-Disposition": f'attachment; filename="debt_schedule_{s.id}.xlsx"'})
+
+
+# --- Кредиты и лизинг из журнала (docs/TZ.md, раздел 36, «Детали 28.10») ---
+
+
+class CandidateOut(BaseModel):
+    key: str
+    kind: str
+    name: str
+    legal_entity_id: int
+    counterparty_id: int | None
+    contract_id: int | None
+    first_date: dt.date | None
+    last_date: dt.date | None
+    total_draw: Decimal
+    total_principal: Decimal
+    total_interest: Decimal
+    balance: Decimal | None  # кредит: долг по журналу на сегодня
+    regular: Decimal | None
+    note: str
+    facts: int
+    forecast: int
+    existing_id: int | None  # график на эту группу уже заведён
+
+
+class FromJournalIn(BaseModel):
+    keys: list[str] = Field(min_length=1, max_length=200)
+    horizon: dt.date | None = None  # прогноз по этот день; пусто — до конца следующего года
+
+
+def _horizon(value: dt.date | None) -> dt.date:
+    return value or dt.date(dt.date.today().year + 1, 12, 31)
+
+
+@router.get("/organizations/{organization_id}/debt-schedules/candidates", response_model=list[CandidateOut])
+def debt_candidates(organization_id: int, user: CurrentUser, db: DbSession, horizon: dt.date | None = None):
+    """Кредиты и лизинг, найденные в журнале: факт и прогноз для будущего графика."""
+    _organization(db, user, organization_id, Perm.VIEW)
+    today, until = dt.date.today(), _horizon(horizon)
+    existing = list(db.scalars(select(DebtSchedule).where(DebtSchedule.organization_id == organization_id)))
+    result = []
+    zero = Decimal("0.00")
+    for g in debt_finder.find(db, organization_id):
+        facts = debt_finder.fact_lines(g, today)
+        plan = debt_finder.forecast(g, today, until)
+        result.append(CandidateOut(
+            key=g.key, kind=g.kind, name=debt_finder.title(db, g), legal_entity_id=g.legal_entity_id,
+            counterparty_id=g.counterparty_id, contract_id=g.contract_id,
+            first_date=facts[0].pay_date if facts else None, last_date=facts[-1].pay_date if facts else None,
+            total_draw=sum((f.draw for f in facts), zero), total_principal=sum((f.principal for f in facts), zero),
+            total_interest=sum((f.interest for f in facts), zero),
+            balance=g.balance if g.kind == "loan" else None, regular=plan.regular, note=plan.note,
+            facts=len(facts), forecast=len(plan.lines),
+            existing_id=next((s.id for s in existing if debt_finder.matches(s, g)), None)))
+    return result
+
+
+@router.post("/organizations/{organization_id}/debt-schedules/from-journal", response_model=list[ScheduleOut],
+             status_code=status.HTTP_201_CREATED)
+def schedules_from_journal(organization_id: int, body: FromJournalIn, user: CurrentUser, db: DbSession):
+    """Завести графики по найденным группам: строки — факт из журнала и прогноз; статьи подбираются по факту."""
+    _organization(db, user, organization_id, Perm.SUPERVISE)
+    today, until = dt.date.today(), _horizon(body.horizon)
+    groups = {g.key: g for g in debt_finder.find(db, organization_id)}
+    existing = list(db.scalars(select(DebtSchedule).where(DebtSchedule.organization_id == organization_id)))
+    created = []
+    try:
+        for key in dict.fromkeys(body.keys):
+            g = groups.get(key)
+            if g is None:
+                raise DebtError("Группа не найдена в журнале — обновите список")
+            if any(debt_finder.matches(s, g) for s in existing):
+                raise DebtError(f"«{debt_finder.title(db, g)}»: график уже заведён — обновите в нём факт")
+            s = DebtSchedule(organization_id=organization_id, kind=g.kind, name=debt_finder.title(db, g),
+                             legal_entity_id=g.legal_entity_id, counterparty_id=g.counterparty_id,
+                             contract_id=g.contract_id, vat_rate=Decimal("20") if g.kind == "leasing" else None,
+                             note="Заведён по журналу", is_active=True, **debt_finder.guess_articles(db, g))
+            debts.validate(db, s)
+            db.add(s)
+            db.flush()
+            debts.set_lines(db, s, debt_finder.fact_lines(g, today) + debt_finder.forecast(g, today, until).lines)
+            created.append(s)
+    except DebtError as exc:
+        db.rollback()
+        raise _unprocessable(exc) from None
+    db.commit()
+    return [_out(db, s) for s in created]
+
+
+@router.post("/debt-schedules/{schedule_id}/refresh-facts", response_model=ScheduleDetail)
+def refresh_facts(schedule_id: int, user: CurrentUser, db: DbSession):
+    """Строки по сегодня включительно — факт из журнала; строки после сегодня остаются как были."""
+    s = _schedule(db, user, schedule_id, Perm.SUPERVISE)
+    g = debt_finder.group_of(db, s)
+    try:
+        debts.set_lines(db, s, debt_finder.refresh_lines(s, g, dt.date.today()))
+    except DebtError as exc:
+        db.rollback()
+        raise _unprocessable(exc) from None
+    _refreshed(db, s, user)
+    db.commit()
+    return _out(db, s, detail=True)
 
 
 # --- План версии бюджета ---

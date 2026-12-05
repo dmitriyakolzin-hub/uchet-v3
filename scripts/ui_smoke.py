@@ -892,6 +892,11 @@ with sync_playwright() as p:
     expect(page.locator(".toast").last).to_contain_text("ячеек плана")
     expect(page.locator("table.debts tr", has_text="Кредит тест")).to_contain_text("Бюджет 2027")
     page.screenshot(path=f"{OUT}/27d_debts.png", full_page=True)
+    # шаг 28.10: «Найти в журнале…» — окно со списком найденного (в этих данных кредитов по 66/67 нет)
+    page.click("button:has-text('Найти в журнале…')")
+    d = page.locator("dialog[open]", has_text="Кредиты и лизинг из журнала")
+    expect(d.locator("p.muted").first).not_to_have_text("Ищу…")
+    d.locator("button", has_text="Отмена").click()
     # шаг 28.3: «Модель года» — дерево ОПиУ / ДДС / деньги / долг, раскрытие как в календаре
     page.click("button.tab:has-text('Бюджеты и версии')")
     page.locator("select[aria-label='Год']").select_option("2027")
