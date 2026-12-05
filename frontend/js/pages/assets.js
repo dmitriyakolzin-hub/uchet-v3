@@ -9,12 +9,13 @@ import { assetDisposalsTab, disposalForm } from "./assetdisposals.js";
 import { activeInventory, assetInventoryTab, markInActive } from "./assetinventory.js";
 import { assetLeasingTab } from "./assetleasing.js";
 import { assetPledgesTab } from "./assetpledges.js";
+import { openAssetListImport } from "./assetlist.js";
 import { loadReferences } from "./journal.js";
 
 const ORG_KEY = "uchet3_org";
 const STATUSES = [["stock", "На складе"], ["in_use", "В эксплуатации"], ["repair", "В ремонте"], ["disposed", "Выбыло"]];
 const OWNERSHIP = [["own", "Собственное"], ["leasing", "Лизинг"], ["rent", "Аренда"]];
-const ACTIONS = { created: "завёл(а)", edited: "изменил(а)", bulk_edited: "изменил(а) группой", imported: "загрузил(а)",
+const ACTIONS = { created: "завёл(а)", edited: "изменил(а)", bulk_edited: "изменил(а) группой", imported: "загрузил(а)", checked: "проверка наличия",
   file: "приложил(а) файл", file_removed: "убрал(а) файл", received: "принял(а)", accounted: "поставил(а) на учёт",
   unaccounted: "снял(а) с учёта", transfer_created: "отправил(а) в перемещение", transferred: "переместил(а)",
   transfer_rejected: "— получатель отказался", transfer_approved: "согласовал(а) перемещение (АХО)",
@@ -139,6 +140,12 @@ export async function renderAssets(view) {
     );
     const fileInput = el("input", { type: "file", accept: ".xlsx", hidden: true, "aria-label": "Файл Excel с имуществом" });
     fileInput.addEventListener("change", () => importFile(fileInput));
+    // общий список имущества владельца — листы «ЛИЗИНГ» и «ОС» (30.2)
+    const listInput = el("input", { type: "file", accept: ".xlsx", hidden: true, "aria-label": "Файл общего списка имущества" });
+    listInput.addEventListener("change", () => {
+      const file = listInput.files[0];
+      if (file) openAssetListImport({ org, ref, file, done: async () => { await loadRef(); renderFilters(); await load(); } });
+    });
     actionsBox.replaceChildren(
       ...(canEdit() ? [
         el("button", { type: "button", onclick: () => editItem(null) }, "+ Единица"),
@@ -147,6 +154,10 @@ export async function renderAssets(view) {
         "Шаблон Excel"),
         el("button", { type: "button", class: "secondary", onclick: () => { fileInput.value = ""; fileInput.click(); } }, "Загрузить из Excel"),
         fileInput,
+        ...(org.permissions.includes("post") ? [
+          el("button", { type: "button", class: "secondary", onclick: () => { listInput.value = ""; listInput.click(); } },
+            "Загрузить общий список…"),
+          listInput] : []),
       ] : []),
       el("button", { type: "button", class: "secondary push-right", onclick: () => api.download(
         `/api/organizations/${org.id}/asset-items.xlsx?${params()}`, "имущество.xlsx").catch((err) => toast(err.message, "error")) },

@@ -10,6 +10,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Identity,
     LargeBinary,
     Numeric,
@@ -60,6 +61,8 @@ class AssetItem(Base):
                         name="accounting"),
         CheckConstraint("quantity >= 1", name="quantity"),
         CheckConstraint("year_made IS NULL OR year_made BETWEEN 1900 AND 2100", name="year_made"),
+        Index("uq_asset_items_import_key", "organization_id", "import_key", unique=True,
+              postgresql_where=text("import_key IS NOT NULL")),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
@@ -74,6 +77,8 @@ class AssetItem(Base):
     year_made: Mapped[int | None] = mapped_column(SmallInteger)
     supplier_id: Mapped[int | None] = mapped_column(ForeignKey("counterparties.id", ondelete="SET NULL"))
     pledge_id: Mapped[int | None] = mapped_column(ForeignKey("asset_pledges.id", ondelete="SET NULL"), index=True)
+    # строка общего списка (30.2): повторная загрузка узнаёт карточку и не задваивает
+    import_key: Mapped[str | None] = mapped_column(String(80))
     name: Mapped[str] = mapped_column(String(255))
     category_id: Mapped[int | None] = mapped_column(ForeignKey("asset_categories.id", ondelete="RESTRICT"))
     ownership: Mapped[str] = mapped_column(String(10), default="own", server_default="own")
