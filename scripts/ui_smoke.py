@@ -1642,6 +1642,7 @@ with sync_playwright() as p:
     expect(d).to_contain_text("Ничего не сохранено")
     expect(d).to_contain_text("Будет: новых накладных 1")
     expect(d).to_contain_text("Новые товары: 2")
+    expect(d.locator(".new-suppliers")).to_contain_text("Мельница ООО")  # шаг 29.6: новый поставщик подсвечен
     d.locator("button", has_text="Загрузить").last.click()
     expect(d).to_contain_text("Загрузка закончена")
     expect(d).to_contain_text("Операций журнала: 1")
@@ -1658,6 +1659,27 @@ with sync_playwright() as p:
     with page.expect_download() as dl:
         page.click("button:has-text('Сопоставление поставщиков (Excel)')")
     assert dl.value.suggested_filename.endswith(".xlsx")
+    # шаг 29.6: загрузка заполненного сопоставления — переименование поставщика
+    from openpyxl import load_workbook
+    match_path = f"{OUT}/supplier_match.xlsx"
+    dl.value.save_as(match_path)
+    wb = load_workbook(match_path)
+    for r in wb["Сопоставление"].iter_rows(min_row=2):
+        if r[1].value == "Мельница ООО":
+            r[7].value = "ООО «Мельница Плюс»"
+    wb.save(match_path)
+    with page.expect_file_chooser() as fc:
+        page.click("button:has-text('Загрузить сопоставление…')")
+    fc.value.set_files(match_path)
+    d = page.locator("dialog[open]", has_text="Сопоставление поставщиков")
+    expect(d).to_contain_text("переименовать: 1")
+    expect(d.locator("tr", has_text="Мельница ООО")).to_contain_text("ООО «Мельница Плюс»")
+    page.once("dialog", lambda dlg: dlg.accept())
+    d.locator("button", has_text="Выполнить отмеченное").click()
+    expect(d).to_contain_text("Объединено: 0, переименовано: 1")
+    page.screenshot(path=f"{OUT}/29_supplier_match.png", full_page=True)
+    d.locator("button", has_text="Закрыть").click()
+    expect(page.locator(".tabulator-row", has_text="900001")).to_contain_text("ООО «Мельница Плюс»")
     # шаг 29.2: «Товары» — цены по месяцам, карточка товара с графиком
     page.locator(".tabs button", has_text="Товары").click()
     row = page.locator(".tabulator-row", has_text="Мука пшеничная")

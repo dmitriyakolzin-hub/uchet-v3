@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from app.models import (
     Contract,
     Counterparty,
+    CounterpartyAlias,
     LegalEntity,
     PaymentRequest,
     SupplierInvoice,
@@ -154,6 +155,11 @@ class _Lookup:
                 self.by_inn[cp.inn] = cp
             for name in {_norm(cp.name), _norm(cp.full_name)} - {""}:
                 self.by_name.setdefault(name, []).append(cp)
+        # другие названия (29.6): только где по самому названию никого нет
+        for alias in db.scalars(select(CounterpartyAlias).where(CounterpartyAlias.organization_id == organization_id)):
+            cp = db.get(Counterparty, alias.counterparty_id)
+            if alias.norm not in self.by_name and cp is not None and cp.is_active:
+                self.by_name[alias.norm] = [cp]
         self.entities = list(db.scalars(select(LegalEntity).where(LegalEntity.organization_id == organization_id)))
         self.contracts: dict[tuple[int, int], int | None] = {}
 

@@ -79,14 +79,17 @@ async function renderReceipts(box, org) {
       el("br"),
       "«Сопоставление поставщиков (Excel)» — поставщики из накладных и из оплат (выписки, реестр «ПОСТАВЩИКИ»): один "
       + "поставщик может быть заведён под разными названиями. На листе «Сопоставление» — поставщики из накладных без оплат, "
-      + "подсказка похожего названия и жёлтая колонка для выбора из списка."),
+      + "подсказка похожего названия и жёлтая колонка для выбора из списка (или полное название — поставщик будет переименован). "
+      + "Заполненный файл — «Загрузить сопоставление…»: поставщики объединяются, старые названия запоминаются."),
     el("div", { class: "filters" },
       el("label", {}, "с ", fromInput), el("label", {}, "по ", toInput), search,
       canLoad ? el("button", { type: "button", onclick: () => openUpload(org, load) }, "Загрузить накладные…") : null,
       canLoad ? el("button", { type: "button", class: "secondary",
         title: "Поставщики из накладных и из оплат — два списка и лист для сопоставления",
         onclick: () => api.download(`/api/organizations/${org.id}/purchase-receipts/supplier-match.xlsx`, "Сопоставление поставщиков.xlsx")
-          .catch((err) => toast(err.message, "error")) }, "Сопоставление поставщиков (Excel)") : null),
+          .catch((err) => toast(err.message, "error")) }, "Сопоставление поставщиков (Excel)") : null,
+      canLoad ? el("button", { type: "button", class: "secondary", onclick: () => pickMatchFile(org, load) },
+        "Загрузить сопоставление…") : null),
     summary, tableBox);
 
   let table = null;
@@ -468,6 +471,74 @@ async function openItem(org, nomenclatureId, dateFrom, dateTo, threshold) {
   }
 }
 
+// --- Сопоставление поставщиков (29.6): объединить / переименовать по заполненному файлу ---
+
+const MATCH_ACTIONS = { merge: "объединить с", rename: "переименовать в", same: "без изменений", error: "ошибка" };
+
+function pickMatchFile(org, onDone) {
+  const input = el("input", { type: "file", accept: ".xlsx", hidden: true });
+  input.addEventListener("change", () => { if (input.files[0]) openMatch(org, input.files[0], onDone); input.remove(); });
+  document.body.append(input);
+  input.click();
+}
+
+async function openMatch(org, file, onDone) {
+  let plan;
+  try {
+    plan = await api.upload(`/api/organizations/${org.id}/supplier-match/preview`, file);
+  } catch (err) {
+    toast(err.message, "error");
+    return;
+  }
+  const boxes = new Map();
+  const count = (a) => plan.rows.filter((r) => r.action === a).length;
+  const rows = plan.rows.map((r) => {
+    const box = el("input", { type: "checkbox", checked: ["merge", "rename"].includes(r.action),
+      disabled: !["merge", "rename"].includes(r.action), "aria-label": `Выполнить для «${r.source_name}»` });
+    boxes.set(r, box);
+    return el("tr", { class: r.action === "error" ? "error" : "" }, el("td", {}, box), el("td", {}, r.source_name),
+      el("td", { class: "num" }, r.amount != null ? money(r.amount) : ""), el("td", {}, MATCH_ACTIONS[r.action]),
+      el("td", {}, r.target_name), el("td", { class: "muted" }, r.message));
+  });
+  const output = el("div");
+  const apply = el("button", { type: "button" }, "Выполнить отмеченное");
+  const close = el("button", { type: "button", class: "secondary" }, "Закрыть");
+  const dialog = el("dialog", { class: "dialog wide" }, el("h2", {}, "Сопоставление поставщиков"),
+    el("p", {}, `Объединить: ${count("merge")}, переименовать: ${count("rename")}, без изменений: ${count("same")}`
+      + `${count("error") ? `, с ошибкой: ${count("error")}` : ""}.`),
+    el("p", { class: "muted" }, "Объединение переносит на выбранного контрагента всё, что было у поставщика из накладных "
+      + "(накладные, проводки, заявки, договоры, имущество), и удаляет лишнего. Старое название запоминается — "
+      + "следующие загрузки найдут контрагента и по нему. Отменить объединение нельзя — перед этим сделайте бэкап."),
+    el("table", { class: "plain list-import" },
+      el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Поставщик из накладных"), el("th", {}, "Сумма накладных"),
+        el("th", {}, "Действие"), el("th", {}, "Контрагент"), el("th", {}, ""))),
+      el("tbody", {}, ...rows)),
+    output, el("div", { class: "form-actions" }, close, apply));
+  document.body.append(dialog);
+  close.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => dialog.remove());
+  apply.addEventListener("click", async () => {
+    const chosen = plan.rows.filter((r) => boxes.get(r).checked);
+    if (!chosen.length) return;
+    if (!window.confirm(`Выполнить ${chosen.length} объединений и переименований? Отменить будет нельзя.`)) return;
+    apply.disabled = true;
+    try {
+      const r = await api.post(`/api/organizations/${org.id}/supplier-match/apply`, { rows: chosen });
+      output.replaceChildren(
+        el("p", {}, el("b", {}, `Объединено: ${r.merged}, переименовано: ${r.renamed}`), r.errors.length ? `, с ошибкой: ${r.errors.length}` : ""),
+        r.errors.length ? el("ul", { class: "error" }, ...r.errors.map((e) => el("li", {}, e))) : "",
+        el("details", {}, el("summary", {}, "Что сделано"), el("ul", {}, ...r.done.map((e) => el("li", {}, e)))));
+      for (const row of chosen) boxes.get(row).disabled = true;
+      toast(`Объединено: ${r.merged}, переименовано: ${r.renamed}`, r.errors.length ? "error" : "ok");
+      await onDone();
+    } catch (err) {
+      output.replaceChildren(el("p", { class: "error" }, err.message));
+      apply.disabled = false;
+    }
+  });
+  dialog.showModal();
+}
+
 // --- Загрузка ---
 
 function mergeResults(parts) {
@@ -483,7 +554,47 @@ function mergeResults(parts) {
   };
 }
 
-function resultView(r, dryRun, scanErrors) {
+// Новые поставщики подсвечиваются (29.6): возможно, это уже заведённый контрагент под другим названием —
+// «Это он» запоминает название за контрагентом, при следующей проверке файла он найдётся.
+function newSuppliersBox(org, names, dryRun) {
+  if (!names.length) return null;
+  const listId = `cp-list-${org.id}`;
+  const datalist = el("datalist", { id: listId });
+  const byName = new Map();
+  api.get(`/api/organizations/${org.id}/counterparties`).then((cps) => {
+    for (const c of cps.filter((x) => x.is_active).sort((a, b) => a.name.localeCompare(b.name, "ru"))) {
+      const label = c.inn ? `${c.name} (ИНН ${c.inn})` : c.name;
+      byName.set(label, c.id);
+      datalist.append(el("option", { value: label }));
+    }
+  }).catch(() => {});
+  const rows = names.map((name) => {
+    const input = el("input", { list: listId, placeholder: "существующий контрагент…", "aria-label": `Контрагент для «${name}»` });
+    const status = el("span", { class: "muted" });
+    const button = el("button", { type: "button", class: "secondary" }, "Это он");
+    button.addEventListener("click", async () => {
+      const id = byName.get(input.value);
+      if (!id) { status.textContent = "выберите контрагента из списка"; return; }
+      button.disabled = true;
+      try {
+        const r = await api.post(`/api/organizations/${org.id}/counterparty-aliases`, { name, counterparty_id: id });
+        status.textContent = `запомнено → ${r.counterparty_name}`;
+        input.disabled = true;
+      } catch (err) {
+        status.textContent = err.message;
+        button.disabled = false;
+      }
+    });
+    return el("tr", {}, el("td", {}, name), el("td", {}, input), el("td", {}, button, " ", status));
+  });
+  return el("div", { class: "new-suppliers" },
+    el("p", {}, el("b", {}, `Нет в справочнике — ${dryRun ? "будут заведены" : "заведены"} новые поставщики: ${names.length}. `),
+      dryRun ? "Если это уже известный контрагент под другим названием, выберите его и нажмите «Это он», "
+        + "затем «Проверить файл» ещё раз." : "Если это известный контрагент — объедините через файл сопоставления."),
+    datalist, el("table", { class: "plain list-import" }, el("tbody", {}, ...rows)));
+}
+
+function resultView(r, dryRun, scanErrors, org) {
   const errors = [...scanErrors, ...r.errors];
   const list = (title, items, limit = 30) => (items.length ? el("details", {}, el("summary", {}, `${title}: ${items.length}`),
     el("ul", {}, ...items.slice(0, limit).map((x) => el("li", {}, x)), items.length > limit ? el("li", { class: "muted" }, `… и ещё ${items.length - limit}`) : null)) : null);
@@ -492,7 +603,7 @@ function resultView(r, dryRun, scanErrors) {
       + `строк ${r.lines} (с нулевой суммой ${r.zero_lines}) на ${money(r.amount.toFixed(2))} ₽.`),
     el("p", {}, `Операций журнала: ${r.operations}${dryRun ? "" : `, проведено ${r.posted}`}. `
       + `Накладных в календаре: новых ${r.invoices_created}, привязано к уже загруженным ${r.invoices_linked}.`),
-    list("Новые поставщики", r.new_counterparties),
+    newSuppliersBox(org, r.new_counterparties, dryRun),
     list("Новые товары", r.new_items),
     list("Новые склады", r.new_warehouses),
     list("Новые единицы измерения", r.new_units),
@@ -566,7 +677,7 @@ async function openUpload(org, onDone) {
       progress.textContent = dryRun
         ? `Проверка закончена: ${scan.months.map((m) => monthTitle(m.month)).join(", ")}. Ничего не сохранено.`
         : "Загрузка закончена.";
-      output.replaceChildren(resultView(merged, dryRun, scan.errors));
+      output.replaceChildren(resultView(merged, dryRun, scan.errors, org));
       if (dryRun) load.disabled = false;
       else {
         toast("Накладные загружены");

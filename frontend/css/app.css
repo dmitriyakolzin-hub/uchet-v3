@@ -545,3 +545,7 @@ table.list-import { width: 100%; border-collapse: collapse; margin: 6px 0; }
 table.list-import th, table.list-import td { padding: 4px 6px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
 table.list-import select { max-width: 320px; }
 .list-import-result { margin: 8px 0; }
+
+/* Новые поставщики при загрузке накладных (29.6) */
+.new-suppliers { background: #fff4cc; border: 1px solid #e8c95a; border-radius: 6px; padding: 8px 12px; margin: 8px 0; color: #3b2f00; }
+.new-suppliers input { min-width: 280px; }
