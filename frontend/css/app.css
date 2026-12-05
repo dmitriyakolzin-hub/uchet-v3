@@ -549,3 +549,4 @@ table.list-import select { max-width: 320px; }
 /* Новые поставщики при загрузке накладных (29.6) */
 .new-suppliers { background: #fff4cc; border: 1px solid #e8c95a; border-radius: 6px; padding: 8px 12px; margin: 8px 0; color: #3b2f00; }
 .new-suppliers input { min-width: 280px; }
+tr.warn > td { background: #fff4cc; }

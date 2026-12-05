@@ -1248,4 +1248,12 @@
   регламентных правил, дубли накладных реестра), `rename`, `read_match`/`apply_match` (savepoint на строку),
   `remember_name`; `suppliers._Lookup` ищет и по псевдонимам. API `app/api/counterparty_merge.py`. Интерфейс:
   «Загрузить сопоставление…» и жёлтый блок новых поставщиков с «Это он» (`purchases.js`). Тестов 477, ui_smoke дополнен.
+- 2026-12-05 — 29.6 влита (PR 142). Владелец прислал сводку кредитов и лизинга (61 договор юрлица ИЕ, реальные данные — только
+  в scratchpad `credit_in/`). Шаг 31.1 (ветка `etap-31-1-debt-summary`), `docs/TZ.md`, раздел 39 «Детали 31.1». Миграций нет.
+  `app/services/debt_summary.py`: `parse` (листы по заголовкам, «по состоянию на», `split_number`), `resolve_parties`
+  (название, псевдонимы, похожие), `payments` (оплаты с контрагентом → договор: проводка, номер в назначении `_contains`/
+  `_row_tokens`, дата договора, единственный договор; ручные `assignments`), `build` (факт + прогноз от остатка сводки),
+  `apply` (контрагенты, договоры, графики через `debts.set_lines` + `debts.refresh`, договор в операциях через `bulk_edit.run`).
+  API `app/api/debt_summary.py` (`parse`, `match`, `apply`). Интерфейс: «Загрузить сводку…» (`js/debtsummary.js`).
+  Тестов 478, ui_smoke дополнен.
 

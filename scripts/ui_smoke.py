@@ -897,6 +897,30 @@ with sync_playwright() as p:
     d = page.locator("dialog[open]", has_text="Кредиты и лизинг из журнала")
     expect(d.locator("p.muted").first).not_to_have_text("Ищу…")
     d.locator("button", has_text="Отмена").click()
+    # шаг 31.1: «Загрузить сводку…» — лизинг нового лизингодателя: договор, график с прогнозом до конца
+    summary_path = f"{OUT}/debt_summary.xlsx"
+    xlsx(summary_path, [["Расшифровка (лизинговые обязательства): по состоянию на " + TODAY.strftime("%d.%m.%Y")], [],
+                        ["Наименование лизингодателя", "№, дата и предмет договора", "Сумма договора",
+                         "Остаток Задолженности", "Ежемесячный платеж", "Дата погашения задолженности"],
+                        ["ООО Тест-Лизинг", "№77 от 01.02.2025", 500000, 120000, 40000,
+                         dt.date(TODAY.year + 1, 12, 31).strftime("%d.%m.%Y")]])
+    with page.expect_file_chooser() as fc:
+        page.click("button:has-text('Загрузить сводку…')")
+    fc.value.set_files(summary_path)
+    d = page.locator("dialog[open]", has_text="Сводка кредитов и лизинга")
+    expect(d.locator(".summary-status")).to_contain_text("Договоров: 1")
+    row = d.locator("tr", has_text="77 от 01.02.2025")
+    expect(row).to_contain_text("(новый)")
+    expect(row).to_contain_text("3 мес.")
+    page.screenshot(path=f"{OUT}/31_debt_summary.png", full_page=True)
+    d.locator("button", has_text="Создать графики").click()
+    expect(d).to_contain_text("Графиков создано: 1")
+    d.locator("button", has_text="Закрыть").click()
+    lease_row = page.locator("table.debts tr", has_text="Тест-Лизинг")
+    expect(lease_row).to_contain_text(re.compile(r"120\s000,00"))
+    page.once("dialog", lambda dlg: dlg.accept())
+    lease_row.locator("button", has_text="Удалить").click()
+    expect(page.locator("table.debts tr", has_text="Тест-Лизинг")).to_have_count(0)
     # шаг 28.3: «Модель года» — дерево ОПиУ / ДДС / деньги / долг, раскрытие как в календаре
     page.click("button.tab:has-text('Бюджеты и версии')")
     page.locator("select[aria-label='Год']").select_option("2027")
