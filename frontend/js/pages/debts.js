@@ -4,6 +4,7 @@ import { api } from "../api.js";
 import { articleIndex } from "../articles.js";
 import { date, money, parseNumber } from "../format.js";
 import { el, instruction, openForm, toast } from "../ui.js";
+import { pickDebtSummary } from "../debtsummary.js";
 
 const KINDS = { loan: "Кредит / займ", leasing: "Лизинг" };
 const STATUS = { draft: "черновик", approved: "утверждена", archived: "архив" };
@@ -313,11 +314,16 @@ export async function renderDebts(box, org) {
       instruction("Графики платежей по кредитам, займам и лизингу. «Заложить в план» раскладывает строки графика по месяцам "
         + "версии бюджета: в план ДДС — получение, погашение и проценты (у лизинга — платёж), в план ОПиУ — проценты "
         + "(у лизинга — платёж без НДС). Ячейки графика видны в сетке плана строкой «(из графиков)» и руками не правятся; "
-        + "изменили график — черновики версий пересчитываются сами."),
+        + "изменили график — черновики версий пересчитываются сами.",
+        el("br"),
+        "«Загрузить сводку…» — расшифровка кредитов и лизинга на дату (Excel: банк / лизингодатель, № и дата договора, остаток, "
+        + "дата погашения, платёж или погашение в месяц, проценты). Программа находит договоры и оплаты по ним в журнале, "
+        + "заводит графики «факт с начала года + прогноз до конца договора» и может записать договор в операции оплат."),
       el("div", { class: "filters" },
         canEdit ? el("button", { type: "button", onclick: () => edit(null, "loan") }, "+ Кредит / займ") : null,
         canEdit ? el("button", { type: "button", onclick: () => edit(null, "leasing") }, "+ Лизинг") : null,
         canEdit ? el("button", { type: "button", class: "secondary", onclick: () => findForm() }, "Найти в журнале…") : null,
+        canEdit ? el("button", { type: "button", class: "secondary", onclick: () => pickDebtSummary(org, refs, reload) }, "Загрузить сводку…") : null,
         canEdit && schedules.length ? el("button", { type: "button", class: "secondary", onclick: () => layForm() }, "Заложить в план…") : null,
         el("button", { type: "button", class: "secondary", onclick: () => api.download("/api/debt-schedules/template.xlsx", "шаблон графика.xlsx") }, "Шаблон графика")),
       schedules.length
