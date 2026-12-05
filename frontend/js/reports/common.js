@@ -176,29 +176,60 @@ export function planArticle(drill) {
 }
 
 /** Окно расшифровки: проводки, из которых сложилась цифра; итог равен цифре отчёта. */
+// Окно расшифровки: прокрутка внутри таблицы, «Во весь экран», «Показать все», «В Excel» (docs/TZ.md, раздел 36, «Детали 28.9»)
+const DRILL_MAX = 50000;
+const DRILL_FULL_KEY = "reports.drill.full";
+
 export async function openDrill({ org, ref, filters, extra, title, onChanged }) {
+  const base = `/api/organizations/${org.id}/reports/lines`;
+  const load = (limit) => api.get(`${base}?${filters.params({ ...extra, ...(limit ? { limit } : {}) })}`);
   let data;
   try {
-    data = await api.get(`/api/organizations/${org.id}/reports/lines?${filters.params(extra)}`);
+    data = await load();
   } catch (err) {
     toast(err.message, "error");
     return;
   }
-  const tableBox = el("div");
-  const net = sumMoney([data.debit, `-${data.credit}`]); // обе суммы неотрицательны
-  const dialog = el("dialog", { class: "dialog wide" },
-    el("h2", {}, `Расшифровка: ${title}`),
-    el("p", { class: "muted" },
-      `Проводок: ${data.count}. Дебет: ${money(data.debit)}, кредит: ${money(data.credit)}, разница: ${money(net)}.`,
-      data.count > data.limit ? ` Показаны первые ${data.limit}.` : ""),
+  let full = false;
+  try { full = localStorage.getItem(DRILL_FULL_KEY) === "1"; } catch { /* без памяти браузера */ }
+  const tableBox = el("div", { class: "drill-table" });
+  const info = el("p", { class: "muted" });
+  const allButton = el("button", { type: "button" });
+  const fullButton = el("button", { type: "button" });
+  const excelButton = el("button", { type: "button" }, "В Excel");
+  const dialog = el("dialog", { class: "dialog wide drill-dialog" },
+    el("div", { class: "drill-head" }, el("h2", {}, `Расшифровка: ${title}`),
+      el("div", { class: "drill-tools" }, allButton, excelButton, fullButton)),
+    info,
     tableBox,
     el("div", { class: "form-actions" }, el("button", { type: "button", onclick: () => dialog.close() }, "Закрыть")),
   );
+  // высота таблицы — по окну: так работает прокрутка и подгрузка строк (раньше таблица вылезала за окно без прокрутки)
+  const tableHeight = () => Math.max(240, window.innerHeight - (full ? 190 : 300));
+  const showInfo = () => {
+    const net = sumMoney([data.debit, `-${data.credit}`]); // обе суммы неотрицательны
+    info.textContent = `Проводок: ${data.count}. Дебет: ${money(data.debit)}, кредит: ${money(data.credit)}, разница: ${money(net)}.`
+      + (data.count > data.rows.length ? ` Показаны первые ${data.rows.length}.` : "");
+    allButton.hidden = data.count <= data.rows.length;
+    allButton.textContent = data.count > DRILL_MAX ? `Показать ${DRILL_MAX}` : `Показать все (${data.count})`;
+  };
+  const setFull = (value) => {
+    full = value;
+    dialog.classList.toggle("full", full);
+    fullButton.textContent = full ? "Обычный размер" : "Во весь экран";
+    try { localStorage.setItem(DRILL_FULL_KEY, full ? "1" : "0"); } catch { /* без памяти браузера */ }
+    table?.setHeight(tableHeight());
+  };
+  let table = null;
+  setFull(full);
+  showInfo();
   document.body.append(dialog);
-  dialog.addEventListener("close", () => dialog.remove());
+  const onResize = () => table?.setHeight(tableHeight());
+  window.addEventListener("resize", onResize);
+  dialog.addEventListener("close", () => { window.removeEventListener("resize", onResize); dialog.remove(); });
   dialog.showModal();
-  const table = makeTable(tableBox, {
-    maxHeight: "60vh",
+  table = makeTable(tableBox, {
+    height: tableHeight(),
     columns: [
       { title: "Дата", field: "op_date", width: 100, formatter: (c) => date(c.getValue()) },
       { title: "№", field: "number", width: 65 },
@@ -207,14 +238,40 @@ export async function openDrill({ org, ref, filters, extra, title, onChanged }) 
       { title: "Корр.", field: "corr_account", width: 75 },
       { title: "Аналитика", field: "analytics", widthGrow: 2, tooltip: true },
       { title: "Описание", field: "description", widthGrow: 2, tooltip: true },
-      { title: "Дебет", field: "debit", width: 120, hozAlign: "right", formatter: (c) => money(c.getValue()) },
-      { title: "Кредит", field: "credit", width: 120, hozAlign: "right", formatter: (c) => money(c.getValue()) },
+      { title: "Дебет", field: "debit", width: 120, hozAlign: "right", formatter: (c) => money(c.getValue()),
+        sorter: (a, b) => Number(a ?? 0) - Number(b ?? 0) },
+      { title: "Кредит", field: "credit", width: 120, hozAlign: "right", formatter: (c) => money(c.getValue()),
+        sorter: (a, b) => Number(a ?? 0) - Number(b ?? 0) },
     ],
     data: data.rows,
   });
   table.on("rowClick", async (_e, row) => {
     const op = await api.get(`/api/operations/${row.getData().operation_id}`);
     openOperation({ ref, org, op, perms: org.permissions, onChanged });
+  });
+  fullButton.addEventListener("click", () => setFull(!full));
+  allButton.addEventListener("click", async () => {
+    allButton.disabled = true;
+    try {
+      data = await load(Math.min(data.count, DRILL_MAX));
+      await table.replaceData(data.rows);
+      showInfo();
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      allButton.disabled = false;
+    }
+  });
+  excelButton.addEventListener("click", async () => {
+    excelButton.disabled = true;
+    try {
+      await api.download(`${base}.xlsx?${filters.params({ ...extra, limit: Math.min(Math.max(data.count, 1), DRILL_MAX) })}`,
+        "rasshifrovka.xlsx");
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      excelButton.disabled = false;
+    }
   });
 }
 

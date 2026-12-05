@@ -28,7 +28,7 @@ from app.models import (
     User,
     Warehouse,
 )
-from app.models.journal import ANALYTIC_COLUMNS
+from app.models.journal import ANALYTIC_COLUMNS, OPERATION_STATUSES
 from app.services import report_xlsx as xlsx
 from app.core.money import round_money
 from app.services import management_report, method_plan, report_compare, reports
@@ -211,6 +211,7 @@ def get_lines(
     project_part: Literal["fact", "paid"] = "fact",
     intragroup: bool = False,
     pl_section: Annotated[list[str] | None, Query(description="только статьи ОПиУ этих разделов (дашборд)")] = None,
+    limit: Annotated[int, Query(ge=1, le=reports.DRILL_MAX)] = reports.DRILL_LIMIT,
 ):
     """Расшифровка: проводки, из которых сложилась цифра отчёта (те же условия отбора).
     plan_version_id — плановые операции этой версии бюджета вместо факта."""
@@ -235,9 +236,23 @@ def get_lines(
         analytics_in = {**(analytics_in or {}), "pl_item": ids or [0]}
     result = reports.drill(db, f, period, account_ids=account_id, side=side, analytics=_analytics_param(a or []),
                            exclude_corr_account_ids=exclude_corr_account_id, opening=opening,
-                           analytics_in=analytics_in, intragroup=intragroup)
-    return DrillOut(rows=result.rows, count=result.count, limit=reports.DRILL_LIMIT,
-                    debit=result.debit, credit=result.credit)
+                           analytics_in=analytics_in, intragroup=intragroup, limit=limit)
+    return DrillOut(rows=result.rows, count=result.count, limit=limit, debit=result.debit, credit=result.credit)
+
+
+@router.get("/lines.xlsx")
+def get_lines_xlsx(f: Filter, db: DbSession, data: Annotated[DrillOut, Depends(get_lines)]):
+    """Расшифровка в Excel: те же параметры, что у /lines (передайте limit, чтобы выгрузить больше 1000 проводок)."""
+    rows = [(0, [r.op_date, r.number, OPERATION_STATUSES.get(r.status, r.status), r.account, r.corr_account,
+                 r.analytics, r.description, r.debit, r.credit]) for r in data.rows]
+    content = xlsx.build(
+        "Расшифровка", _subtitle(db, f) + (f". Показаны первые {data.limit} из {data.count}" if data.count > data.limit else ""),
+        [xlsx.XlsxColumn("Дата", 12), xlsx.XlsxColumn("№", 8), xlsx.XlsxColumn("Статус", 12),
+         xlsx.XlsxColumn("Счёт", 9), xlsx.XlsxColumn("Корр.", 9), xlsx.XlsxColumn("Аналитика", 45),
+         xlsx.XlsxColumn("Описание", 45), xlsx.XlsxColumn("Дебет", 16, True), xlsx.XlsxColumn("Кредит", 16, True)],
+        rows, ["Итого", "", "", "", "", "", "", data.debit, data.credit],
+    )
+    return _xlsx(content, f"rasshifrovka_{f.date_from:%Y-%m-%d}_{f.date_to:%Y-%m-%d}.xlsx")
 
 
 class ColumnOut(BaseModel):
