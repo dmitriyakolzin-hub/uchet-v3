@@ -1,6 +1,6 @@
 // «Платёжный календарь»: заявки на оплату и ожидаемые поступления — подача, согласование, оплата (docs/TZ.md, раздел 18).
 import { api } from "../api.js";
-import { date, money, monthBounds, parseNumber } from "../format.js";
+import { date, fromKopecks, money, monthBounds, parseNumber, toKopecks } from "../format.js";
 import { openManualStatus } from "../manualstatus.js";
 import { openOperation } from "../opform.js";
 import { el, instruction, openForm, toast } from "../ui.js";
@@ -996,6 +996,18 @@ export async function renderCalendar(view) {
       toast(err.message, "error");
     }
   });
+  const calFile = el("input", { type: "file", hidden: true, accept: ".xlsx", "aria-label": "Файл платёжного календаря" });
+  calFile.addEventListener("change", async () => {
+    const file = calFile.files[0];
+    calFile.value = "";
+    if (!file) return;
+    try {
+      const r = await api.upload(`/api/organizations/${org.id}/supplier-invoices/calendar-paid/preview?legal_entity_id=${supFilter.legal_entity_id}`, file);
+      calendarPaidDialog(file.name, r);
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
   suppliersBox.append(
     instruction("Накладные загружаются из Excel в формате листа «ПОСТАВЩИКИ» (тип документа, дата, №, сумма, "
       + "контрагент) для выбранного юрлица. Срок оплаты — дата накладной + отсрочка из договора, лимит задолженности — "
@@ -1005,7 +1017,12 @@ export async function renderCalendar(view) {
       el("br"),
       "Накладные, оплаченные без заявки (например, до начала работы в календаре): «Оплачено до даты…» — все накладные "
       + "с датой не позже указанной (юрлицо — из фильтра), «Отметить выбранные оплаченными» — отмеченные флажками. "
-      + "Оплаченным считается остаток, который не запланирован заявками; отметку можно снять у накладной."),
+      + "Оплаченным считается остаток, который не запланирован заявками; отметку можно снять у накладной.",
+      el("br"),
+      "«Даты оплаты из календаря…» — файл платёжного календаря (лист «ПОСТАВЩИКИ» с колонкой «Дата оплаты») для "
+      + "выбранного юрлица: накладная ищется по типу, номеру и дате документа (несколько — по контрагенту), в окне "
+      + "проверки видно, что найдено; отмеченные получают дату оплаты из файла. Без даты оплаты и с датой в будущем — "
+      + "остаются долгом."),
     el("div", { class: "filters" }, supEntity, supSearch,
       el("label", { class: "check" }, supOpen, " только неоплаченные"),
       el("button", { type: "button", onclick: () => {
@@ -1019,6 +1036,13 @@ export async function renderCalendar(view) {
         onclick: () => api.download(`/api/organizations/${org.id}/supplier-invoices/template.xlsx`, "supplier_invoices.xlsx")
           .catch((err) => toast(err.message, "error")) }, "Скачать шаблон"),
       el("button", { type: "button", class: "secondary", onclick: () => invoiceForm(null, null) }, "+ Накладная"),
+      el("button", { type: "button", class: "secondary", onclick: () => {
+        if (!supFilter.legal_entity_id) {
+          toast("Выберите юрлицо-покупателя", "error");
+          return;
+        }
+        calFile.click();
+      } }, "Даты оплаты из календаря…"),
       el("button", { type: "button", class: "secondary", onclick: () => markPaidForm(true) }, "Оплачено до даты…"),
       el("button", { type: "button", class: "secondary", onclick: () => markPaidForm(false) }, "Отметить выбранные оплаченными"),
       el("button", { type: "button", class: "secondary", onclick: () => {
@@ -1026,7 +1050,7 @@ export async function renderCalendar(view) {
         renderSuppliers();
       } }, "Развернуть всё"),
       el("button", { type: "button", class: "secondary", onclick: () => { supExpanded.clear(); renderSuppliers(); } }, "Свернуть"),
-      supFile),
+      supFile, calFile),
     supTotals, supList,
   );
   let supData = null;
@@ -1177,6 +1201,104 @@ export async function renderCalendar(view) {
     });
     dialog.showModal();
     preview();
+  }
+
+  // даты оплаты из платёжного календаря (docs/TZ.md, раздел 37, «Детали 29.7»)
+  function calendarPaidDialog(fileName, r) {
+    const checked = r.lines.map((x) => x.checked);
+    const order = Object.keys(r.titles).filter((k) => r.counts[k]);
+    const LIMIT = 1500;
+    const group = el("select", { "aria-label": "Группа строк" });
+    const fillGroups = () => {
+      const current = group.value;
+      group.replaceChildren(...order.map((k) => {
+        const sel = r.lines.reduce((n, x, i) => n + (x.status === k && checked[i] ? 1 : 0), 0);
+        return el("option", { value: k }, `${r.titles[k]}: ${r.counts[k]}` + (sel ? ` (отмечено ${sel})` : ""));
+      }));
+      group.value = current || order[0] || "";
+    };
+    const tbody = el("tbody");
+    const all = el("input", { type: "checkbox", "aria-label": "Все строки группы" });
+    const summary = el("p", {});
+    const apply = el("button", { type: "button" }, "Проставить даты оплаты");
+    const close = el("button", { type: "button", class: "secondary" }, "Закрыть");
+    const output = el("div");
+    const fmt = (v) => (v ? date(v) : "");
+    function refreshSummary() {
+      let n = 0;
+      let sum = 0n;
+      r.lines.forEach((x, i) => {
+        if (checked[i]) { n += 1; sum += toKopecks(x.remaining ?? "0"); }
+      });
+      summary.replaceChildren(el("b", {}, `Отмечено: ${n}`), ` — будет отмечено оплаченными ${money(fromKopecks(sum))} ₽`);
+      apply.disabled = !n;
+    }
+    function render() {
+      const k = group.value;
+      const idx = r.lines.map((x, i) => i).filter((i) => r.lines[i].status === k);
+      const selectable = idx.length > 0 && r.lines[idx[0]].selectable;
+      all.disabled = !selectable;
+      all.checked = selectable && idx.every((i) => checked[i]);
+      tbody.replaceChildren(...idx.slice(0, LIMIT).map((i) => {
+        const x = r.lines[i];
+        const box = el("input", { type: "checkbox", checked: checked[i], disabled: !x.selectable,
+          "aria-label": `Строка ${x.row}` });
+        box.addEventListener("change", () => { checked[i] = box.checked; fillGroups(); refreshSummary(); });
+        const system = x.invoice_id
+          ? `№ ${x.invoice_number} от ${fmt(x.invoice_date)}, ${x.invoice_counterparty}, ${money(x.invoice_amount)}`
+          : "";
+        return el("tr", { class: x.status === "amount" || x.status === "similar" ? "warn" : "" },
+          el("td", {}, box), el("td", { class: "num" }, String(x.row)),
+          el("td", {}, x.kind === "advance" ? "аванс" : x.kind === "invoice" ? "накладная" : ""),
+          el("td", {}, x.number), el("td", {}, fmt(x.doc_date)), el("td", {}, x.counterparty),
+          el("td", { class: "num" }, x.amount == null ? "" : money(x.amount)), el("td", {}, fmt(x.paid_on)),
+          el("td", {}, system),
+          el("td", { class: "num" }, x.remaining == null ? "" : money(x.remaining)),
+          el("td", { class: "muted" }, x.note));
+      }), ...(idx.length > LIMIT ? [el("tr", {}, el("td", { colspan: 11, class: "muted" },
+        `Показаны первые ${LIMIT} из ${idx.length}; отметка «все» действует на всю группу`))] : []));
+    }
+    all.addEventListener("change", () => {
+      r.lines.forEach((x, i) => { if (x.status === group.value && x.selectable) checked[i] = all.checked; });
+      fillGroups();
+      render();
+      refreshSummary();
+    });
+    group.addEventListener("change", render);
+    const entity = ref.entities.find((e) => String(e.id) === supFilter.legal_entity_id);
+    const dialog = el("dialog", { class: "dialog wide" },
+      el("h2", {}, "Даты оплаты из календаря"),
+      el("p", { class: "muted" }, `Файл «${fileName}», юрлицо: ${entity ? entity.short_name : ""}. Отмеченные строки `
+        + "отметят накладную оплаченной датой из колонки «Дата оплаты» (оплаченным считается остаток, не запланированный "
+        + "заявками). «Найдено» отмечено сразу; «Похоже» (номер совпал, дата другая) — проверьте и отметьте сами; "
+        + "жёлтым — сумма в файле отличается от суммы в системе."),
+      el("div", { class: "filters" }, el("label", {}, "Группа ", group)),
+      el("div", { class: "sheet-scroll", style: "max-height: 55vh" },
+        el("table", { class: "plain list-import" },
+          el("thead", {}, el("tr", {}, el("th", {}, all), ...["Строка", "Тип", "№", "Дата", "Контрагент в файле",
+            "Сумма в файле", "Дата оплаты", "В системе", "Остаток", "Примечание"].map((t) => el("th", {}, t)))),
+          tbody)),
+      summary, output, el("div", { class: "form-actions" }, close, apply));
+    document.body.append(dialog);
+    close.addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => dialog.remove());
+    apply.addEventListener("click", async () => {
+      const items = r.lines.filter((x, i) => checked[i]).map((x) => ({ invoice_id: x.invoice_id, paid_on: x.paid_on }));
+      apply.disabled = true;
+      try {
+        const res = await api.post(`/api/organizations/${org.id}/supplier-invoices/calendar-paid`, { items });
+        toast(`Отмечено оплаченными: ${res.invoices} на ${money(res.amount)} ₽`);
+        dialog.close();
+        await loadSuppliers();
+      } catch (err) {
+        output.replaceChildren(el("p", { class: "error" }, err.message));
+        apply.disabled = false;
+      }
+    });
+    fillGroups();
+    render();
+    refreshSummary();
+    dialog.showModal();
   }
 
   async function unmarkPaid(inv) {

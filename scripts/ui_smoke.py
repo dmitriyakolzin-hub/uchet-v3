@@ -2024,6 +2024,30 @@ with sync_playwright() as p:
     page.once("dialog", lambda dlg: dlg.accept())
     row.locator("button", has_text="снять").click()
     expect(row).not_to_contain_text("без заявки")
+    # шаг 29.7: даты оплаты из платёжного календаря — Н-502 найдена, Н-501 уже в заявке, Н-777 нет в системе
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "ПОСТАВЩИКИ"
+    ws.append(["Тип документа", "Дата документа", "№ документа", "Сумма без НДС, р.", "Контрагент", "просрочка",
+               "Дата оплаты"])
+    yesterday = (TODAY - dt.timedelta(days=1)).strftime("%d.%m.%Y")
+    ws.append(["Приходная накладная", (TODAY - dt.timedelta(days=40)).strftime("%d.%m.%Y"), "Н-501", 7000,
+               "Поставщик Плюс", None, yesterday])
+    ws.append(["Приходная накладная", TODAY.strftime("%d.%m.%Y"), "Н-502", 3000, "Поставщик Плюс", None, yesterday])
+    ws.append(["Приходная накладная", TODAY.strftime("%d.%m.%Y"), "Н-777", 50, "Поставщик Плюс", None, yesterday])
+    calendar_file = f"{OUT}/календарь.xlsx"
+    wb.save(calendar_file)
+    page.locator("input[aria-label='Файл платёжного календаря']").set_input_files(calendar_file)
+    d = page.locator("dialog[open]", has_text="Даты оплаты из календаря")
+    expect(d.locator("select[aria-label='Группа строк']")).to_contain_text("Найдено: 1 (отмечено 1)")
+    expect(d.locator("tbody")).to_contain_text("Н-502")
+    expect(d).to_contain_text("будет отмечено оплаченными 2 000,00")
+    d.locator("select[aria-label='Группа строк']").select_option("not_found")
+    expect(d.locator("tbody")).to_contain_text("Н-777")
+    page.screenshot(path=f"{OUT}/36_calendar_paid.png", full_page=True)
+    d.locator("button", has_text="Проставить даты оплаты").click()
+    expect(page.locator(".toast")).to_contain_text("Отмечено оплаченными: 1 на 2 000,00")
+    expect(row).to_contain_text("без заявки")
     page.click("button.tab:has-text('Заявки')")
 
     # дашборд (шаг 26.1): деньги — карточки, графики остатка и поступлений/выплат, счета и кассы
