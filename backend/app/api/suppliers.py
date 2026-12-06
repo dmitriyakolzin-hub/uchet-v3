@@ -16,7 +16,7 @@ from app.api.deps import CurrentUser, DbSession
 from app.api.payment_requests import XLSX_TYPE, RequestOut, _out
 from app.core.permissions import Perm
 from app.models import Contract, Counterparty, LegalEntity, SupplierInvoice
-from app.services import group_payments, suppliers
+from app.services import calendar_paid, group_payments, suppliers
 from app.services.excel_import import ExcelError
 from app.services.payment_requests import STATUS_TITLES
 
@@ -338,3 +338,82 @@ def unmark_paid(organization_id: int, body: UnmarkIn, user: CurrentUser, db: DbS
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     db.commit()
     return {"invoices": count}
+
+
+# --- Даты оплаты из платёжного календаря (docs/TZ.md, раздел 37, «Детали 29.7») ---
+
+
+class CalendarLineOut(BaseModel):
+    row: int
+    kind: str | None
+    number: str
+    doc_date: dt.date | None
+    counterparty: str
+    amount: Decimal | None
+    paid_on: dt.date | None
+    status: str
+    status_title: str
+    note: str
+    invoice_id: int | None
+    invoice_number: str
+    invoice_date: dt.date | None
+    invoice_counterparty: str
+    invoice_amount: Decimal | None
+    remaining: Decimal | None
+    checked: bool
+    selectable: bool
+
+
+class CalendarPreviewOut(BaseModel):
+    lines: list[CalendarLineOut]
+    counts: dict[str, int]
+    titles: dict[str, str]
+
+
+@router.post("/organizations/{organization_id}/supplier-invoices/calendar-paid/preview",
+             response_model=CalendarPreviewOut)
+async def calendar_paid_preview(organization_id: int, legal_entity_id: int, request: Request, user: CurrentUser,
+                                db: DbSession):
+    """Тело — файл платёжного календаря; ничего не записывает."""
+    raw = await request.body()
+    if len(raw) > MAX_UPLOAD:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail="Файл больше 20 МБ")
+
+    def run():
+        get_organization_for(db, user, organization_id, Perm.POST)
+        try:
+            lines = calendar_paid.preview(db, organization_id, legal_entity_id, raw, dt.date.today())
+        except (ExcelError, suppliers.SupplierError) as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+        counts: dict[str, int] = {}
+        out = []
+        for line in lines:
+            counts[line.status] = counts.get(line.status, 0) + 1
+            out.append(CalendarLineOut(**line.__dict__, status_title=calendar_paid.STATUS_TITLES[line.status],
+                                       checked=line.status in calendar_paid.CHECKED,
+                                       selectable=line.status in calendar_paid.SELECTABLE))
+        return CalendarPreviewOut(lines=out, counts=counts, titles=calendar_paid.STATUS_TITLES)
+
+    return await run_in_threadpool(run)
+
+
+class CalendarPaidItem(BaseModel):
+    invoice_id: int
+    paid_on: dt.date
+
+
+class CalendarPaidIn(BaseModel):
+    items: Annotated[list[CalendarPaidItem], Field(min_length=1, max_length=suppliers.MAX_ROWS)]
+
+
+@router.post("/organizations/{organization_id}/supplier-invoices/calendar-paid", response_model=MarkPaidOut)
+def calendar_paid_apply(organization_id: int, body: CalendarPaidIn, user: CurrentUser, db: DbSession):
+    get_organization_for(db, user, organization_id, Perm.POST)
+    try:
+        r = calendar_paid.apply(db, organization_id, user, [(i.invoice_id, i.paid_on) for i in body.items],
+                                dt.date.today())
+    except suppliers.SupplierError as exc:
+        db.rollback()
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    db.commit()
+    return MarkPaidOut(invoices=r.invoices, amount=r.amount, skipped=r.skipped, dry_run=False)

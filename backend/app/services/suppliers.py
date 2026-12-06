@@ -41,7 +41,8 @@ KIND_TITLES = {"invoice": "Накладная", "advance": "Аванс"}
 HEADERS = {"тип документа": "kind", "вид документа": "kind", "дата документа": "date", "дата": "date",
            "№ документа": "number", "номер документа": "number", "№": "number", "контрагент": "counterparty",
            "поставщик": "counterparty", "инн": "inn", "инн контрагента": "inn", "инн поставщика": "inn",
-           "юрлицо": "entity", "юрлицо (инн)": "entity", "организация": "entity", "покупатель": "entity"}
+           "юрлицо": "entity", "юрлицо (инн)": "entity", "организация": "entity", "покупатель": "entity",
+           "дата оплаты": "paid_on"}
 REQUIRED = {"date": "Дата документа", "number": "№ документа", "amount": "Сумма", "counterparty": "Контрагент"}
 LEGAL_FORMS = re.compile(r"^(ооо|ао|пао|зао|оао|ип|нао)\s+|\s+(ооо|ао|пао|зао|оао|ип)$")
 
@@ -111,7 +112,8 @@ def _read(raw: bytes) -> list[tuple[int, dict]]:
     except (zipfile.BadZipFile, KeyError, ValueError, OSError) as exc:
         raise ExcelError(f"Не удалось прочитать файл Excel: {exc}") from None
     try:
-        ws = next((w for w in wb.worksheets if "ПОСТАВЩ" in w.title.upper()), wb.worksheets[0])
+        ws = next((w for w in wb.worksheets if w.title.strip().upper() == "ПОСТАВЩИКИ"), None) or next(
+            (w for w in wb.worksheets if "ПОСТАВЩ" in w.title.upper()), wb.worksheets[0])
         positions: dict[str, int] = {}
         result = []
         for number, values in enumerate(ws.iter_rows(values_only=True), start=1):
@@ -388,8 +390,12 @@ def mark_paid(db: Session, organization_id: int, user: User, paid_on: dt.date, i
     invoices = list(db.scalars(query))
     if invoice_ids and len(invoices) != len(set(invoice_ids)):
         raise SupplierError("Накладная не найдена")
+    return _mark(db, user, states(db, invoices), lambda inv: paid_on)
+
+
+def _mark(db: Session, user: User, found: list[InvoiceState], date_of) -> MarkResult:
     result = MarkResult()
-    for st in states(db, invoices):
+    for st in found:
         if st.remaining <= 0:
             if st.debt > 0:
                 result.skipped += 1
@@ -399,10 +405,19 @@ def mark_paid(db: Session, organization_id: int, user: User, paid_on: dt.date, i
         result.amount += st.remaining
         result.ids.append(inv.id)
         inv.paid_manually += st.remaining
-        inv.paid_manually_on = paid_on
+        inv.paid_manually_on = date_of(inv)
         inv.paid_manually_by = user.id
     db.flush()
     return result
+
+
+def mark_paid_dates(db: Session, organization_id: int, user: User, dates: dict[int, dt.date]) -> MarkResult:
+    """Отметить оплаченными, у каждой накладной — своя дата оплаты (даты из платёжного календаря, «Детали 29.7»)."""
+    invoices = list(db.scalars(select(SupplierInvoice).where(SupplierInvoice.organization_id == organization_id,
+                                                             SupplierInvoice.id.in_(dates))))
+    if len(invoices) != len(dates):
+        raise SupplierError("Накладная не найдена")
+    return _mark(db, user, states(db, invoices), lambda inv: dates[inv.id])
 
 
 def unmark_paid(db: Session, organization_id: int, invoice_ids: list[int]) -> int:
