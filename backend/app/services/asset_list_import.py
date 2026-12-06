@@ -42,6 +42,10 @@ JUNK = re.compile(r"^[\s?\-–—/бн.]*$", re.IGNORECASE)  # «б/н», «-»,
 ACCOUNTING_NUMBER = re.compile(r"^[A-ZА-ЯЁ]{1,4}-?\d", re.IGNORECASE)  # «БП-001412»
 EXCEL_EPOCH = dt.date(1899, 12, 30)
 SPLIT_PRICE = Decimal("40000")  # строка с количеством дороже за штуку — по карточке на штуку
+SPLIT_MAX_QUANTITY = 10  # от 10 штук разбивать по умолчанию, только если цена сходится с общей стоимостью (30.3)
+WHOLE_RATIO = Decimal("1.5")  # «стоимость» × количество больше общей стоимости в 1,5 раза — это стоимость строки
+CONTRACT_SUM_MIN = Decimal("500000")
+SUM_TOLERANCE = Decimal("10")  # «сумма договора» у разных строк: 4 280 713,80 и 4 280 716,80 — одна
 MAX_ROWS = 20000
 
 
@@ -134,10 +138,15 @@ class Row:
     checked: str = ""
     notes: list[str] = field(default_factory=list)
     key: str = ""
+    # цена, как её читала загрузка 30.2: входит в ключ строки, чтобы повторная загрузка узнавала карточки (30.3)
+    sig_price: Decimal | None = None
+    whole: Decimal | None = None  # «стоимость приобретения» или «общая стоимость» строки
+    split_ok: bool = True  # цене штуки можно верить — дорогую строку по умолчанию разбивать на штуки
 
     def signature(self) -> str:
+        price = self.sig_price if self.sig_price is not None else self.price
         parts = (self.sheet, _norm(self.name), self.serial, self.accounting_number, self.onec_number,
-                 self.lessor_number, self.contract_number, str(self.price or ""))
+                 self.lessor_number, self.contract_number, str(price or ""))
         return hashlib.sha1("|".join(parts).encode()).hexdigest()[:20]
 
 
@@ -229,12 +238,18 @@ def _parse_leasing(ws) -> list[Row]:
         os6 = _date(_cell(values, col["os6"]))
         row.acquired_on = act_date or os6
         row.price = _money(_cell(values, col["price"]))
+        net, total = _money(_cell(values, col["net"])), _money(_cell(values, col["total"]))
+        row.whole = net if net is not None else total
         if row.price is None:
-            total = _money(_cell(values, col["total"]))
             if total is not None:
                 row.price = round_money(total / row.quantity)
             else:
-                row.price = _money(_cell(values, col["net"]))
+                row.price = net
+        elif row.quantity > 1 and row.whole is not None and row.price * row.quantity > row.whole * WHOLE_RATIO:
+            # «Стоимость» — за всю строку, а не за штуку (30.3)
+            row.sig_price = row.price
+            row.notes.append(f"Стоимость в файле {row.price} — за всю строку")
+            row.price = round_money(row.price / row.quantity)
         life = _text(_cell(values, col["life"]))
         if life:
             row.notes.append(f"Срок полезного использования: {life}")
@@ -299,6 +314,34 @@ def _parse_os(ws) -> list[Row]:
     return rows
 
 
+def letters(name: str) -> str:
+    """Наименование без цифр и знаков: «Шкаф Polair CM114-G/3» и «… CM114-G/4» — одно наименование."""
+    return re.sub(r"[^a-zа-я]", "", name.lower().replace("ё", "е"))
+
+
+def _contract_sums(rows: list[Row]) -> None:
+    """«Стоимость» — сумма договора, а не цена штуки (30.3): одна и та же сумма (с точностью до 10 ₽) от 500 000 ₽
+    у трёх и больше разных наименований. Такая цена не ставится в карточку, а пишется в примечание."""
+    priced = sorted((r for r in rows if r.sheet == "leasing" and r.price is not None and r.price >= CONTRACT_SUM_MIN),
+                    key=lambda r: r.price)
+    clusters: list[list[Row]] = []
+    for r in priced:
+        if clusters and r.price - clusters[-1][-1].price <= SUM_TOLERANCE:
+            clusters[-1].append(r)
+        else:
+            clusters.append([r])
+    for cluster in clusters:
+        if len({letters(r.name) for r in cluster}) >= 3:
+            for r in cluster:
+                if r.sig_price is None:
+                    r.sig_price = r.price
+                r.notes.append(f"Стоимость в файле {r.price} — похоже, сумма договора")
+                r.price = None
+    for r in rows:
+        trusted = r.price is not None and r.whole is not None and abs(r.price * r.quantity - r.whole) <= r.whole / 100
+        r.split_ok = r.price is not None and (trusted or r.quantity < SPLIT_MAX_QUANTITY)
+
+
 def parse(raw: bytes) -> list[Row]:
     try:
         wb = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
@@ -324,6 +367,7 @@ def parse(raw: bytes) -> list[Row]:
     for row in rows:
         if not row.lessor and row.contract_number in by_contract:
             row.lessor = by_contract[row.contract_number].most_common(1)[0][0]
+    _contract_sums(rows)
     seen: Counter = Counter()
     for row in rows:
         sig = row.signature()
@@ -392,13 +436,84 @@ def _cfo_labels(db: Session, organization_id: int) -> dict[int, str]:
     return assets.cfo_labels(db, organization_id)
 
 
-def _match_place(text: str, cfos: list[Cfo], labels: dict[int, str], warehouses: list[Warehouse]) -> tuple:
+PLACE_STOP = {"г", "гор", "ул", "улица", "д", "дом", "пл", "площадь", "пр", "пр-т", "просп", "проспект", "пер",
+              "переулок", "магазин", "маг", "тц", "трц", "тк", "мкр"}
+
+
+def _place_tokens(text: str) -> tuple[list[str], set[str]]:
+    """Слова (без «г.», «ул.», «д.», «магазин» и т. п.) и номера места: «г. Саратов, ул. Энтузиастов, д.31» →
+    [саратов, энтузиастов], {31}."""
+    words, numbers = [], set()
+    for token in re.findall(r"[a-zа-я0-9]+", _key(text)):
+        if token.isdigit():
+            numbers.add(token)
+        elif token not in PLACE_STOP:
+            words.append(token)
+    return words, numbers
+
+
+def _word_match(a: str, b: str) -> bool:
+    """«Пугачев» и «Пугачеве», «Энтузиастов» и «Энтузиастов» — да; короткие («ФК», «ЦПС») — только совпадение."""
+    if a == b:
+        return True
+    common = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        common += 1
+    return common >= 4 and common >= min(len(a), len(b)) - 2
+
+
+def _best(text: str, named: list[tuple[int, str]], drop: set[str] = frozenset()) -> int | None:
+    """Подсказка по похожему названию: все слова места есть в названии или все слова названия есть в месте
+    («г. Саратов, ул. Энтузиастов, д.31» → «Энтузиастов»); номера дома, если они есть у обоих, совпадают.
+    Несколько подходящих — берётся тот, где совпало больше номеров и слов, иначе подсказки нет."""
+    words, numbers = _place_tokens(text)
+    words = [w for w in words if w not in drop]
+    if not words:
+        return None
+    found: list[tuple[tuple[int, int], int]] = []
+    for item_id, name in named:
+        name_words, name_numbers = _place_tokens(name)
+        name_words = [w for w in name_words if w not in drop]
+        if not name_words:
+            continue
+        inside = all(any(_word_match(w, n) for n in name_words) for w in words)
+        covers = all(any(_word_match(n, w) for w in words) for n in name_words)
+        if not (inside or covers):
+            continue
+        if numbers and name_numbers and not numbers & name_numbers:
+            continue
+        common = sum(1 for w in words if any(_word_match(w, n) for n in name_words))
+        found.append(((len(numbers & name_numbers), common), item_id))
+    if not found:
+        return None
+    top = max(score for score, _ in found)
+    best = [item_id for score, item_id in found if score == top]
+    return best[0] if len(best) == 1 else None
+
+
+def suggest_place(text: str, cfos: list[Cfo], labels: dict[int, str],
+                  warehouses: list[Warehouse]) -> tuple[int | None, int | None, bool]:
+    """ЦФО и склад для места из файла (30.3): точное название ЦФО, кода или конца пути; иначе похожее название.
+    Третье значение — подсказка точная."""
     low = _key(text)
     cfo = [c.id for c in cfos if _key(c.name) == low or (c.code and _key(c.code) == low)]
     if len(cfo) != 1:
         cfo = [cid for cid, label in labels.items() if _key(label).endswith(" / " + low)]
     wh = [w.id for w in warehouses if _key(w.name) == low]
-    return (cfo[0] if len(cfo) == 1 else None, wh[0] if len(wh) == 1 else None)
+    cfo_id = cfo[0] if len(cfo) == 1 else None
+    wh_id = wh[0] if len(wh) == 1 else None
+    exact = cfo_id is not None or wh_id is not None
+    if not exact:
+        words, _ = _place_tokens(text)
+        if any(w.startswith("склад") for w in words):
+            wh_id = _best(text, [(w.id, w.name) for w in warehouses], {"склад"})
+        else:
+            cfo_id = _best(text, [(c.id, c.name) for c in cfos])
+            if cfo_id is None:
+                wh_id = _best(text, [(w.id, w.name) for w in warehouses])
+    return cfo_id, wh_id, exact
 
 
 def _existing(db: Session, organization_id: int) -> tuple[dict, dict, dict]:
@@ -449,8 +564,8 @@ def preview(db: Session, organization_id: int, raw: bytes) -> dict:
             sheets.append({"key": sheet, "title": title, "rows": len(part), "pieces": sum(r.quantity for r in part)})
     places = []
     for k, text, n in counted(r.place for r in rows):
-        cfo_id, wh_id = _match_place(text, cfos, labels, warehouses)
-        places.append({"key": k, "text": text, "count": n, "cfo_id": cfo_id, "warehouse_id": wh_id})
+        cfo_id, wh_id, exact = suggest_place(text, cfos, labels, warehouses)
+        places.append({"key": k, "text": text, "count": n, "cfo_id": cfo_id, "warehouse_id": wh_id, "exact": exact})
     lessors = []
     for k, text, n in counted((r.lessor for r in rows), party_key):
         kind = lessor_kind(text)
@@ -484,7 +599,7 @@ def preview(db: Session, organization_id: int, raw: bytes) -> dict:
                       "dates": len(c["dates"])} for c in contracts.values()]
     contracts_out.sort(key=lambda c: (c["lessor"].lower(), c["number"]))
     multi = [{"key": r.key, "sheet": r.sheet, "row": r.row, "name": r.name, "quantity": r.quantity, "price": r.price,
-              "split": r.price is not None and r.price >= SPLIT_PRICE} for r in rows if r.quantity > 1]
+              "split": r.split_ok and r.price >= SPLIT_PRICE} for r in rows if r.quantity > 1]
     by_key, by_acc, by_serial = _existing(db, org)
     existing = sum(1 for r in rows if _find_existing(r, r.key, by_key, by_acc, by_serial) is not None)
     warnings = []

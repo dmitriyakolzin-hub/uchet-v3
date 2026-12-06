@@ -14,6 +14,7 @@ from app.api import (
     asset_disposal,
     asset_inventory,
     asset_list_import,
+    asset_merge,
     counterparty_merge,
     debt_summary,
     asset_pledges,
@@ -103,6 +104,7 @@ def create_app() -> FastAPI:
     app.include_router(asset_disposal.router)
     app.include_router(asset_inventory.router)
     app.include_router(asset_list_import.router)
+    app.include_router(asset_merge.router)
     app.include_router(counterparty_merge.router)
     app.include_router(debt_summary.router)
     app.include_router(asset_pledges.router)

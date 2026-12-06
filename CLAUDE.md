@@ -1256,4 +1256,11 @@
   `apply` (контрагенты, договоры, графики через `debts.set_lines` + `debts.refresh`, договор в операциях через `bulk_edit.run`).
   API `app/api/debt_summary.py` (`parse`, `match`, `apply`). Интерфейс: «Загрузить сводку…» (`js/debtsummary.js`).
   Тестов 478, ui_smoke дополнен.
-
+- 2026-12-06 — 31.1 влита (PR 143). Шаг 30.3 (ветка `etap-30-3-asset-merge`), `docs/TZ.md`, раздел 38 «Детали 30.3».
+  Миграций нет. Причина: «Стоимость» в файле — сумма договора → строки разбились по штукам (~1 444 карточки); места не
+  совпали с ЦФО — в примечании «Место в файле: …». `app/services/asset_merge.py`: `problems`, `merge` (перенос событий,
+  файлов, работ, строк документов; ключ строки `list:…#N`), `split_groups`/`merge_split`, `places`/`set_places`.
+  `asset_list_import`: `suggest_place` (похожие названия, `_place_tokens`, `_word_match`), `_contract_sums` и стоимость
+  строки (`sig_price` — прежняя цена в ключе), `split_ok`. API `app/api/asset_merge.py`. Интерфейс: `js/pages/assetmerge.js`
+  («Собрать разбитые строки…», «Разнести места по ЦФО…», «Объединить…» в панели отмеченных). Тест `test_asset_merge.py`,
+  ui_smoke дополнен.

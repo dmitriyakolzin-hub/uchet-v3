@@ -10,12 +10,13 @@ import { activeInventory, assetInventoryTab, markInActive } from "./assetinvento
 import { assetLeasingTab } from "./assetleasing.js";
 import { assetPledgesTab } from "./assetpledges.js";
 import { openAssetListImport } from "./assetlist.js";
+import { mergeSelected, openPlaces, openSplitGroups } from "./assetmerge.js";
 import { loadReferences } from "./journal.js";
 
 const ORG_KEY = "uchet3_org";
 const STATUSES = [["stock", "На складе"], ["in_use", "В эксплуатации"], ["repair", "В ремонте"], ["disposed", "Выбыло"]];
 const OWNERSHIP = [["own", "Собственное"], ["leasing", "Лизинг"], ["rent", "Аренда"]];
-const ACTIONS = { created: "завёл(а)", edited: "изменил(а)", bulk_edited: "изменил(а) группой", imported: "загрузил(а)", checked: "проверка наличия",
+const ACTIONS = { created: "завёл(а)", edited: "изменил(а)", merged: "объединил(а) карточки", bulk_edited: "изменил(а) группой", imported: "загрузил(а)", checked: "проверка наличия",
   file: "приложил(а) файл", file_removed: "убрал(а) файл", received: "принял(а)", accounted: "поставил(а) на учёт",
   unaccounted: "снял(а) с учёта", transfer_created: "отправил(а) в перемещение", transferred: "переместил(а)",
   transfer_rejected: "— получатель отказался", transfer_approved: "согласовал(а) перемещение (АХО)",
@@ -158,6 +159,10 @@ export async function renderAssets(view) {
           el("button", { type: "button", class: "secondary", onclick: () => { listInput.value = ""; listInput.click(); } },
             "Загрузить общий список…"),
           listInput] : []),
+        el("button", { type: "button", class: "secondary", onclick: () => openSplitGroups({ org, done: load }) },
+          "Собрать разбитые строки…"),
+        el("button", { type: "button", class: "secondary", onclick: () => openPlaces({ org, ref, done: load }) },
+          "Разнести места по ЦФО…"),
       ] : []),
       el("button", { type: "button", class: "secondary push-right", onclick: () => api.download(
         `/api/organizations/${org.id}/asset-items.xlsx?${params()}`, "имущество.xlsx").catch((err) => toast(err.message, "error")) },
@@ -436,6 +441,9 @@ export async function renderAssets(view) {
     bulkBar.replaceChildren(
       el("span", {}, `Отмечено: ${selected.length}`),
       canEdit() ? el("button", { type: "button", onclick: () => bulkEdit(selected) }, "Изменить выбранные") : "",
+      canEdit() && selected.length > 1
+        ? el("button", { type: "button", class: "secondary", onclick: () => mergeSelected({ org, items: selected,
+          done: async () => { table.deselectRow(); await load(); } }) }, "Объединить…") : "",
       canAccount() && selected.some((r) => !r.accounting)
         ? el("button", { type: "button", class: "secondary", onclick: () => accountItems(selected.filter((r) => !r.accounting)) }, "Поставить на учёт") : "",
       canEdit() || isHead() || selected.every((r) => r.mine)
