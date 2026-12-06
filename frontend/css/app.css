@@ -557,3 +557,12 @@ table.recon thead th, .table-scroll thead th, .item-lines thead th {
 }
 /* «Управленческий»: строки-разделы сворачиваются (32.1) */
 .section-tools { display: flex; gap: 0.5rem; margin: 0.25rem 0; }
+/* выбор с поиском по мере ввода (32.2): поле поверх обычного списка */
+.combo { position: relative; display: block; }
+.combo-input { width: 100%; }
+.combo select.combo-native { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.combo-list { position: absolute; z-index: 40; left: 0; right: 0; top: 100%; max-height: 260px; overflow: auto;
+  background: var(--surface, #fff); border: 1px solid var(--border, #d0d5dd); border-radius: 6px; box-shadow: 0 6px 18px rgba(0,0,0,.12); }
+.combo-item { padding: 5px 8px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.combo-item.active, .combo-item:hover { background: #eef4ff; }
+.combo-more { padding: 5px 8px; }
