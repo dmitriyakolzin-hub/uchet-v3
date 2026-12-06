@@ -95,3 +95,45 @@ def test_calendar_paid(client, env, db):
     assert again["counts"].get("ok", 0) == 0 and again["counts"]["paid"] >= 5
     other_org = client.post(f"{url}/preview", params={"legal_entity_id": 999999}, headers={**h, **ct}, content=raw)
     assert other_org.status_code == 422
+
+
+def test_paid_date_only_director(client, env, db, make_user, headers_for):
+    """Дата оплаты вручную и все ручные отметки — только финансовый директор и администратор («Детали 29.8»)."""
+    from app.models import Membership
+
+    o, h = env["o"], env["h"]
+    fm = make_user(login="fm")
+    db.add(Membership(user_id=fm.id, organization_id=env["org"].id, role="finance_manager"))
+    db.commit()
+    h_fm = headers_for(fm)
+    resp = client.post(f"{o}/supplier-invoices", headers=h, json={
+        "legal_entity_id": env["le"].id, "counterparty_id": env["cp"]["id"], "number": "Д-1",
+        "doc_date": days(-10).isoformat(), "amount": "1500"})
+    inv = resp.json()["id"]
+    url = f"/api/supplier-invoices/{inv}/paid-date"
+
+    # финансовый менеджер: ни новой кнопки, ни прежних массовых отметок
+    assert client.post(url, headers=h_fm, json={"paid_on": days(-1).isoformat()}).status_code == 403
+    assert client.post(f"{o}/supplier-invoices/mark-paid", headers=h_fm,
+                       json={"paid_on": days(0).isoformat(), "invoice_ids": [inv]}).status_code == 403
+    assert client.post(f"{o}/supplier-invoices/unmark-paid", headers=h_fm, json={"invoice_ids": [inv]}).status_code == 403
+    assert client.post(f"{o}/supplier-invoices/calendar-paid", headers=h_fm,
+                       json={"items": [{"invoice_id": inv, "paid_on": days(-1).isoformat()}]}).status_code == 403
+    assert client.post(url, headers=env["other"], json={"paid_on": days(-1).isoformat()}).status_code == 404
+
+    assert client.post(url, headers=h, json={"paid_on": days(1).isoformat()}).status_code == 422  # в будущем
+    r = client.post(url, headers=h, json={"paid_on": days(-5).isoformat()})
+    assert r.status_code == 200 and (r.json()["invoices"], r.json()["amount"]) == (1, "1500.00"), r.text
+    r = client.post(url, headers=h, json={"paid_on": days(-3).isoformat()})  # уже отмечена — меняется дата
+    assert r.status_code == 200 and r.json()["amount"] == "0.00"
+    data = client.get(f"{o}/supplier-invoices", headers=h, params={"open_only": False}).json()
+    row = next(i for g in data["groups"] for i in g["invoices"] if i["id"] == inv)
+    assert (row["paid_manually"], row["paid_manually_on"]) == ("1500.00", days(-3).isoformat())
+
+    assert client.post(f"{o}/supplier-invoices/unmark-paid", headers=h, json={"invoice_ids": [inv]}).status_code == 200
+    events = client.get(f"/api/supplier-invoices/{inv}/events", headers=h_fm)  # историю видит и менеджер
+    assert events.status_code == 200, events.text
+    assert [e["action"] for e in events.json()] == ["marked", "date", "unmarked"]
+    assert events.json()[1]["details"] == f"дата оплаты {days(-5):%d.%m.%Y} → {days(-3):%d.%m.%Y}"
+    assert "1 500,00" in events.json()[0]["details"] and events.json()[0]["user_name"] is not None
+    assert client.get(f"/api/supplier-invoices/{inv}/events", headers=env["ceo"]).status_code == 403

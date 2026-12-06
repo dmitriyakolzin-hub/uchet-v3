@@ -26,6 +26,7 @@ from app.models import (
     LegalEntity,
     PaymentRequest,
     SupplierInvoice,
+    SupplierInvoiceEvent,
     SupplierPayment,
     User,
 )
@@ -407,7 +408,37 @@ def _mark(db: Session, user: User, found: list[InvoiceState], date_of) -> MarkRe
         inv.paid_manually += st.remaining
         inv.paid_manually_on = date_of(inv)
         inv.paid_manually_by = user.id
+        db.add(SupplierInvoiceEvent(invoice_id=inv.id, action="marked", created_by=user.id,
+                                    details=f"оплачено {_money(st.remaining)} ₽, дата оплаты {inv.paid_manually_on:%d.%m.%Y}"))
     db.flush()
+    return result
+
+
+def _money(value: Decimal) -> str:
+    return f"{value:,.2f}".replace(",", " ").replace(".", ",")
+
+
+def set_paid_date(db: Session, organization_id: int, user: User, invoice_id: int, paid_on: dt.date,
+                  today: dt.date) -> MarkResult:
+    """Дата оплаты вручную (финансовый директор, «Детали 29.8»): отмеченной без заявки — поменять дату,
+    неотмеченной — отметить оплаченным остаток, не запланированный заявками."""
+    if paid_on > today:
+        raise SupplierError("Дата оплаты не может быть в будущем")
+    inv = db.get(SupplierInvoice, invoice_id)
+    if inv is None or inv.organization_id != organization_id:
+        raise SupplierError("Накладная не найдена")
+    if inv.paid_manually > 0:
+        result = MarkResult(invoices=1, amount=ZERO, ids=[inv.id])
+        if inv.paid_manually_on != paid_on:
+            old = f"{inv.paid_manually_on:%d.%m.%Y}" if inv.paid_manually_on else "—"
+            db.add(SupplierInvoiceEvent(invoice_id=inv.id, action="date", created_by=user.id,
+                                        details=f"дата оплаты {old} → {paid_on:%d.%m.%Y}"))
+            inv.paid_manually_on, inv.paid_manually_by = paid_on, user.id
+        db.flush()
+        return result
+    result = _mark(db, user, states(db, [inv]), lambda _: paid_on)
+    if not result.invoices:
+        raise SupplierError("Неоплаченного остатка нет: накладная оплачена или остаток в заявках на оплату")
     return result
 
 
@@ -420,7 +451,7 @@ def mark_paid_dates(db: Session, organization_id: int, user: User, dates: dict[i
     return _mark(db, user, states(db, invoices), lambda inv: dates[inv.id])
 
 
-def unmark_paid(db: Session, organization_id: int, invoice_ids: list[int]) -> int:
+def unmark_paid(db: Session, organization_id: int, invoice_ids: list[int], user: User | None = None) -> int:
     invoices = list(db.scalars(select(SupplierInvoice).where(SupplierInvoice.organization_id == organization_id,
                                                              SupplierInvoice.id.in_(invoice_ids))))
     if len(invoices) != len(set(invoice_ids)):
@@ -429,6 +460,9 @@ def unmark_paid(db: Session, organization_id: int, invoice_ids: list[int]) -> in
     for inv in invoices:
         if inv.paid_manually > 0:
             count += 1
+            when = f", дата оплаты была {inv.paid_manually_on:%d.%m.%Y}" if inv.paid_manually_on else ""
+            db.add(SupplierInvoiceEvent(invoice_id=inv.id, action="unmarked", created_by=user.id if user else None,
+                                        details=f"снята отметка: {_money(inv.paid_manually)} ₽{when}"))
         inv.paid_manually = ZERO
         inv.paid_manually_on = inv.paid_manually_by = None
     db.flush()

@@ -19,6 +19,7 @@ from app.models.calendar import (
     PaymentRequestEvent,
     PaymentRequestFile,
     SupplierInvoice,
+    SupplierInvoiceEvent,
     SupplierPayment,
 )
 from app.models.cfo import Cfo, Employee, Executor
@@ -136,6 +137,7 @@ __all__ = [
     "RoutineRun",
     "SalaryProject",
     "SupplierInvoice",
+    "SupplierInvoiceEvent",
     "SupplierPayment",
     "Unit",
     "User",
