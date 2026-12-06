@@ -709,6 +709,20 @@ with sync_playwright() as p:
     d.locator("button[type=submit]").click()
     expect(profit).not_to_contain_text("нет строки")
     expect(profit).to_contain_text("= - 2.6")
+    # 32.1: раздел «Операционная деятельность» сворачивается щелчком и кнопками; шапка остаётся вверху
+    section = page.locator(".tabulator-row", has_text="ОПЕРАЦИОННАЯ ДЕЯТЕЛЬНОСТЬ")
+    section.locator(".tabulator-cell[tabulator-field=title]").click()
+    expect(profit).to_have_count(0)
+    page.click("button:has-text('Развернуть разделы')")
+    expect(profit).to_be_visible()
+    page.click("button:has-text('Свернуть разделы')")
+    expect(profit).to_have_count(0)
+    page.reload()
+    page.click("button.tab:has-text('Управленческий')")
+    expect(section).to_be_visible()
+    expect(profit).to_have_count(0)  # свёрнутое запомнилось
+    section.locator(".tabulator-cell[tabulator-field=title]").click()
+    expect(profit).to_be_visible()
     # свой показатель в процентах (27.1): добавить после «Операционной прибыли» и удалить
     page.click("button:has-text('+ Свой показатель')")
     d = dialog_fill(page, {"name": "Доля прибыли", "code": "9.9", "formula": "3.2 / 1.0"})

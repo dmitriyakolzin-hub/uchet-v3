@@ -44,15 +44,32 @@ export function managementReport({ box, ctx }) {
     "+ Свой показатель");
   const addArticleButton = el("button", { type: "button", class: "secondary", hidden: true, onclick: () => addArticleRow(null) },
     "+ Статья в отчёт");
+  // разделы формы (заголовки: операционная, инвестиционная, финансовая деятельность, балансовые показатели)
+  // сворачиваются; свёрнутое запоминается в браузере (32.1)
+  const collapsedKey = () => `management.collapsed:${ctx.org().id}`;
+  const loadCollapsed = () => {
+    try { return new Set(JSON.parse(localStorage.getItem(collapsedKey()) ?? "[]")); } catch { return new Set(); }
+  };
+  let collapsed = new Set();
+  const saveCollapsed = () => {
+    try { localStorage.setItem(collapsedKey(), JSON.stringify([...collapsed])); } catch { /* без сохранения */ }
+  };
+  const sectionRows = () => table.getRows().filter((row) => row.getData().kind === "header" && row.getTreeChildren().length);
+  const setSections = (open) => {
+    for (const row of sectionRows()) (open ? row.treeExpand() : row.treeCollapse());
+  };
+  const sectionTools = el("div", { class: "section-tools", hidden: true },
+    el("button", { type: "button", class: "secondary", onclick: () => setSections(false) }, "Свернуть разделы"),
+    el("button", { type: "button", class: "secondary", onclick: () => setSections(true) }, "Развернуть разделы"));
   box.replaceChildren(modeTabs, hint, warning, el("div", { class: "report-tools" }, addButton, " ", addArticleButton),
-    bar.node, tableBox, anomalyBox, methodBox);
+    bar.node, sectionTools, tableBox, anomalyBox, methodBox);
   const params = () => ctx.filters.params({ mode, ...(mode === "fact" ? bar.params() : {}) });
   const canEdit = () => ctx.org().permissions.includes("edit_reference");
 
   const table = makeTable(tableBox, {
     index: "key",
     ...TREE_OPTIONS,
-    dataTreeStartExpanded: true,
+    dataTreeStartExpanded: (row) => !collapsed.has(row.getData().key),
     columns: [{ title: "Строка", field: "title" }],
     columnDefaults: { headerWordWrap: true, resizable: true },
     fitWindow: true,  // таблица до низа окна: шапка на месте, строки прокручиваются
@@ -62,6 +79,9 @@ export function managementReport({ box, ctx }) {
       row.getElement().classList.toggle("row-key", r.kind === "indicator");
     },
   });
+
+  table.on("dataTreeRowCollapsed", (row) => { collapsed.add(row.getData().key); saveCollapsed(); });
+  table.on("dataTreeRowExpanded", (row) => { collapsed.delete(row.getData().key); saveCollapsed(); });
 
   const PART_TITLES = { plan: "план", fact: "факт", dev: "откл.", pct: "% исполнения" };
   const notes = tableNotes(table, { report: "management", ctx, rowTitle: (r) => `${r.code ?? ""} ${r.title}`.trim(),
@@ -80,6 +100,11 @@ export function managementReport({ box, ctx }) {
   table.on("cellClick", (e, cell) => {
     const r = cell.getRow().getData();
     if (cell.getField() === "title") {
+      // щелчок по разделу — свернуть или развернуть его
+      if (r.kind === "header" && !e.target.closest(".tabulator-data-tree-control") && cell.getRow().getTreeChildren().length) {
+        cell.getRow().treeToggle();
+        return;
+      }
       if (canEdit() && r.kind !== "header" && !e.target.closest(".tabulator-data-tree-control")) editRow(r);
       return;
     }
@@ -305,7 +330,7 @@ export function managementReport({ box, ctx }) {
     hint.hidden = warning.hidden = tableBox.hidden = anomalyBox.hidden = byMethods;
     addButton.hidden = addArticleButton.hidden = true;
     if (byMethods) {
-      bar.node.hidden = true;
+      bar.node.hidden = sectionTools.hidden = true;
       await methods.load();
       return;
     }
@@ -315,6 +340,7 @@ export function managementReport({ box, ctx }) {
       hint.hidden = true;
       warning.textContent = "Форма отчёта не загружена: загрузите справочник статей из Excel на странице «Статьи ДДС и ОПиУ» "
         + "(загрузка сохраняет и строки показателей).";
+      sectionTools.hidden = true;
       await table.setData([]);
       return;
     }
@@ -325,6 +351,8 @@ export function managementReport({ box, ctx }) {
       + "доходы, расходы, поступления и выплаты — положительными числами. Показатели считаются по формулам"
       + (canEdit() ? " (щёлкните по названию строки, чтобы поправить формулу, знак, проценты или накопление; «+ Свой показатель» — "
         + "добавить строку, например фудкост = 2.1 ÷ 1.0 в процентах)" : "")
+      + ". Разделы (операционная, инвестиционная, финансовая деятельность, балансовые показатели) сворачиваются щелчком "
+      + "по названию раздела или кнопками «Свернуть разделы» / «Развернуть разделы»; свёрнутое запоминается"
       + ". Щёлкните по сумме факта статьи — откроются проводки, по плану (или «·») — плановые операции."
       + (data.compare ? ` Синим — сравнение ${data.compare_title}: зелёный процент — лучше, красный — хуже.` : "")
       + (mode === "plan_fact" ? " % — исполнение плана (факт ÷ план). Откл. и % зелёным — лучше плана (доход и прибыль выше, "
@@ -424,6 +452,16 @@ export function managementReport({ box, ctx }) {
       }
       return flat;
     });
+    // строки после заголовка формы — внутри его раздела до следующего заголовка (32.1)
+    let section = null;
+    for (const r of rows) {
+      if (r.kind === "header") { section = r; continue; }
+      if (!section) continue;
+      if (!r.parent) r.parent = section.key;
+      r.level += 1;
+    }
+    collapsed = loadCollapsed();
+    sectionTools.hidden = !rows.some((r) => r.kind === "header" && rows.some((x) => x.parent === r.key));
     await table.setData(nestRows(rows));
     await notes.refresh();
     anomalyBox.replaceChildren(mode === "fact" && anomalies.on() && monthCols.length >= 3

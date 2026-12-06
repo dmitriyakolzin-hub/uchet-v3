@@ -550,3 +550,10 @@ table.list-import select { max-width: 320px; }
 .new-suppliers { background: #fff4cc; border: 1px solid #e8c95a; border-radius: 6px; padding: 8px 12px; margin: 8px 0; color: #3b2f00; }
 .new-suppliers input { min-width: 280px; }
 tr.warn > td { background: #fff4cc; }
+
+/* Шапка обычных таблиц остаётся вверху при прокрутке (32.1): дашборд, карточки закупок, окна */
+table.recon thead th, .table-scroll thead th, .item-lines thead th {
+  position: sticky; top: 0; z-index: 5; background: var(--surface, #fff); box-shadow: inset 0 -1px 0 var(--border, #e4e7ec);
+}
+/* «Управленческий»: строки-разделы сворачиваются (32.1) */
+.section-tools { display: flex; gap: 0.5rem; margin: 0.25rem 0; }

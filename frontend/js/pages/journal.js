@@ -149,6 +149,7 @@ export async function renderJournal(view) {
 
   const table = makeTable(tableBox, {
     index: "id",
+    fitWindow: true,  // шапка остаётся вверху окна при прокрутке (32.1)
     selectableRows: "highlight",  // отмечают только флажки; щелчок по строке открывает операцию
     columns: [
       { formatter: "rowSelection", titleFormatter: "rowSelection", hozAlign: "center", headerSort: false, width: 44 },
