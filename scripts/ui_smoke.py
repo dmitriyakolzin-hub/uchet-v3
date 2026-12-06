@@ -2048,6 +2048,19 @@ with sync_playwright() as p:
     d.locator("button", has_text="Проставить даты оплаты").click()
     expect(page.locator(".toast")).to_contain_text("Отмечено оплаченными: 1 на 2 000,00")
     expect(row).to_contain_text("без заявки")
+    # шаг 29.8: дата оплаты вручную (финансовый директор, администратор) и история отметок
+    two_days = TODAY - dt.timedelta(days=2)
+    row.locator("button", has_text="дата оплаты…").click()
+    d = page.locator("dialog[open]", has_text="Дата оплаты: накладная № Н-502")
+    expect(d).to_contain_text("поменяется только дата")
+    d.locator("input[name=paid_on]").fill(two_days.isoformat())
+    d.locator("button", has_text="Сохранить").click()
+    expect(row).to_contain_text(f"без заявки {two_days.strftime('%d.%m.%Y')}")
+    row.locator("button", has_text="история").click()
+    d = page.locator("dialog[open]", has_text="История: № Н-502")
+    expect(d).to_contain_text("→ " + two_days.strftime("%d.%m.%Y"))
+    page.screenshot(path=f"{OUT}/36_paid_history.png", full_page=True)
+    d.locator("button", has_text="Закрыть").click()
     page.click("button.tab:has-text('Заявки')")
 
     # дашборд (шаг 26.1): деньги — карточки, графики остатка и поступлений/выплат, счета и кассы

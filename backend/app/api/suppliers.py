@@ -15,7 +15,7 @@ from app.api.access import get_organization_for
 from app.api.deps import CurrentUser, DbSession
 from app.api.payment_requests import XLSX_TYPE, RequestOut, _out
 from app.core.permissions import Perm
-from app.models import Contract, Counterparty, LegalEntity, SupplierInvoice
+from app.models import Contract, Counterparty, LegalEntity, SupplierInvoice, SupplierInvoiceEvent, User
 from app.services import calendar_paid, group_payments, suppliers
 from app.services.excel_import import ExcelError
 from app.services.payment_requests import STATUS_TITLES
@@ -288,7 +288,8 @@ def plan_payment(organization_id: int, body: PlanIn, user: CurrentUser, db: DbSe
     return _out(db, [req], False, user)[0]
 
 
-# --- Отметка «оплачено» без заявки (docs/TZ.md, раздел 37, «Детали 29.4») ---
+# --- Отметка «оплачено» без заявки (docs/TZ.md, раздел 37, «Детали 29.4»); только финансовый директор и
+# администратор — право SUPERVISE («Детали 29.8») ---
 
 
 class MarkPaidIn(BaseModel):
@@ -314,7 +315,7 @@ class UnmarkIn(BaseModel):
 @router.post("/organizations/{organization_id}/supplier-invoices/mark-paid", response_model=MarkPaidOut)
 def mark_paid(organization_id: int, body: MarkPaidIn, user: CurrentUser, db: DbSession):
     """Отметить накладные оплаченными без заявки: отмеченные или все до даты; dry_run — только посчитать."""
-    get_organization_for(db, user, organization_id, Perm.POST)
+    get_organization_for(db, user, organization_id, Perm.SUPERVISE)
     try:
         r = suppliers.mark_paid(db, organization_id, user, body.paid_on, body.invoice_ids or None, body.through,
                                 body.legal_entity_id, body.counterparty_id)
@@ -330,9 +331,9 @@ def mark_paid(organization_id: int, body: MarkPaidIn, user: CurrentUser, db: DbS
 
 @router.post("/organizations/{organization_id}/supplier-invoices/unmark-paid")
 def unmark_paid(organization_id: int, body: UnmarkIn, user: CurrentUser, db: DbSession):
-    get_organization_for(db, user, organization_id, Perm.POST)
+    get_organization_for(db, user, organization_id, Perm.SUPERVISE)
     try:
-        count = suppliers.unmark_paid(db, organization_id, body.invoice_ids)
+        count = suppliers.unmark_paid(db, organization_id, body.invoice_ids, user)
     except suppliers.SupplierError as exc:
         db.rollback()
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
@@ -380,7 +381,7 @@ async def calendar_paid_preview(organization_id: int, legal_entity_id: int, requ
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail="Файл больше 20 МБ")
 
     def run():
-        get_organization_for(db, user, organization_id, Perm.POST)
+        get_organization_for(db, user, organization_id, Perm.SUPERVISE)
         try:
             lines = calendar_paid.preview(db, organization_id, legal_entity_id, raw, dt.date.today())
         except (ExcelError, suppliers.SupplierError) as exc:
@@ -408,7 +409,7 @@ class CalendarPaidIn(BaseModel):
 
 @router.post("/organizations/{organization_id}/supplier-invoices/calendar-paid", response_model=MarkPaidOut)
 def calendar_paid_apply(organization_id: int, body: CalendarPaidIn, user: CurrentUser, db: DbSession):
-    get_organization_for(db, user, organization_id, Perm.POST)
+    get_organization_for(db, user, organization_id, Perm.SUPERVISE)
     try:
         r = calendar_paid.apply(db, organization_id, user, [(i.invoice_id, i.paid_on) for i in body.items],
                                 dt.date.today())
@@ -417,3 +418,54 @@ def calendar_paid_apply(organization_id: int, body: CalendarPaidIn, user: Curren
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     db.commit()
     return MarkPaidOut(invoices=r.invoices, amount=r.amount, skipped=r.skipped, dry_run=False)
+
+
+# --- Дата оплаты вручную и история отметок (docs/TZ.md, раздел 37, «Детали 29.8») ---
+
+
+class PaidDateIn(BaseModel):
+    paid_on: dt.date
+
+
+def _invoice_for(db, user, invoice_id: int, perm: Perm) -> SupplierInvoice:
+    inv = db.get(SupplierInvoice, invoice_id)
+    if inv is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Накладная не найдена")
+    try:
+        get_organization_for(db, user, inv.organization_id, perm)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_404_NOT_FOUND:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Накладная не найдена") from None
+        raise
+    return inv
+
+
+@router.post("/supplier-invoices/{invoice_id}/paid-date", response_model=MarkPaidOut)
+def set_paid_date(invoice_id: int, body: PaidDateIn, user: CurrentUser, db: DbSession):
+    """Поставить или поменять дату оплаты накладной вручную — только финансовый директор и администратор."""
+    inv = _invoice_for(db, user, invoice_id, Perm.SUPERVISE)
+    try:
+        r = suppliers.set_paid_date(db, inv.organization_id, user, inv.id, body.paid_on, dt.date.today())
+    except suppliers.SupplierError as exc:
+        db.rollback()
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    db.commit()
+    return MarkPaidOut(invoices=r.invoices, amount=r.amount, skipped=r.skipped, dry_run=False)
+
+
+class InvoiceEventOut(BaseModel):
+    action: str
+    details: str
+    user_name: str
+    created_at: dt.datetime
+
+
+@router.get("/supplier-invoices/{invoice_id}/events", response_model=list[InvoiceEventOut])
+def invoice_events(invoice_id: int, user: CurrentUser, db: DbSession):
+    _invoice_for(db, user, invoice_id, Perm.POST)
+    rows = db.execute(select(SupplierInvoiceEvent, User.full_name)
+                      .outerjoin(User, User.id == SupplierInvoiceEvent.created_by)
+                      .where(SupplierInvoiceEvent.invoice_id == invoice_id)
+                      .order_by(SupplierInvoiceEvent.created_at, SupplierInvoiceEvent.id)).all()
+    return [InvoiceEventOut(action=e.action, details=e.details, user_name=name or "", created_at=e.created_at)
+            for e, name in rows]

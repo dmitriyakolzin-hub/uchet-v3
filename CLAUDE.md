@@ -1271,3 +1271,9 @@
   `POST /organizations/{id}/supplier-invoices/calendar-paid/preview?legal_entity_id=` (файл) и `/calendar-paid` (право POST).
   Интерфейс: «Даты оплаты из календаря…» на вкладке «Накладные поставщиков» — окно с группами и флажками. Файл владельца —
   только в scratchpad `cal2_in/`. Тест `test_calendar_paid.py`, ui_smoke дополнен. Тестов 481.
+- 2026-12-06 — 29.7 влита (PR 145). Шаг 29.8 (ветка `etap-29-8-paid-date`), `docs/TZ.md`, раздел 37 «Детали 29.8» (ответ «ок» —
+  вариант «а»). Миграция 0082: `supplier_invoice_events` (marked/date/unmarked, текст, кто, когда). `suppliers._mark` и `unmark_paid`
+  пишут историю, `set_paid_date` (неотмеченная — отметить остаток, отмеченная — сменить дату; будущее — ошибка). API:
+  `POST /supplier-invoices/{id}/paid-date` (SUPERVISE), `GET /supplier-invoices/{id}/events` (POST); mark-paid, unmark-paid,
+  calendar-paid — теперь SUPERVISE. Интерфейс: «дата оплаты…» и «история» у накладной, ручные кнопки — только при `can("supervise")`.
+  Тест `test_paid_date_only_director`, ui_smoke дополнен. Тестов 482.

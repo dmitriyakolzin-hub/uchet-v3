@@ -1017,7 +1017,9 @@ export async function renderCalendar(view) {
       el("br"),
       "Накладные, оплаченные без заявки (например, до начала работы в календаре): «Оплачено до даты…» — все накладные "
       + "с датой не позже указанной (юрлицо — из фильтра), «Отметить выбранные оплаченными» — отмеченные флажками. "
-      + "Оплаченным считается остаток, который не запланирован заявками; отметку можно снять у накладной.",
+      + "Оплаченным считается остаток, который не запланирован заявками; отметку можно снять у накладной. "
+      + "«дата оплаты…» у накладной — поставить или поменять дату вручную; всё это — только финансовый директор "
+      + "и администратор. «история» — кто и когда отмечал оплату.",
       el("br"),
       "«Даты оплаты из календаря…» — файл платёжного календаря (лист «ПОСТАВЩИКИ» с колонкой «Дата оплаты») для "
       + "выбранного юрлица: накладная ищется по типу, номеру и дате документа (несколько — по контрагенту), в окне "
@@ -1036,15 +1038,17 @@ export async function renderCalendar(view) {
         onclick: () => api.download(`/api/organizations/${org.id}/supplier-invoices/template.xlsx`, "supplier_invoices.xlsx")
           .catch((err) => toast(err.message, "error")) }, "Скачать шаблон"),
       el("button", { type: "button", class: "secondary", onclick: () => invoiceForm(null, null) }, "+ Накладная"),
-      el("button", { type: "button", class: "secondary", onclick: () => {
-        if (!supFilter.legal_entity_id) {
-          toast("Выберите юрлицо-покупателя", "error");
-          return;
-        }
-        calFile.click();
-      } }, "Даты оплаты из календаря…"),
-      el("button", { type: "button", class: "secondary", onclick: () => markPaidForm(true) }, "Оплачено до даты…"),
-      el("button", { type: "button", class: "secondary", onclick: () => markPaidForm(false) }, "Отметить выбранные оплаченными"),
+      ...(can("supervise") ? [
+        el("button", { type: "button", class: "secondary", onclick: () => {
+          if (!supFilter.legal_entity_id) {
+            toast("Выберите юрлицо-покупателя", "error");
+            return;
+          }
+          calFile.click();
+        } }, "Даты оплаты из календаря…"),
+        el("button", { type: "button", class: "secondary", onclick: () => markPaidForm(true) }, "Оплачено до даты…"),
+        el("button", { type: "button", class: "secondary", onclick: () => markPaidForm(false) }, "Отметить выбранные оплаченными"),
+      ] : []),
       el("button", { type: "button", class: "secondary", onclick: () => {
         for (const g of supData?.groups ?? []) supExpanded.add(`${g.legal_entity_id}:${g.counterparty_id}`);
         renderSuppliers();
@@ -1129,7 +1133,12 @@ export async function renderCalendar(view) {
         el("td", { class: "num" }, Number(inv.paid) > 0 ? `оплачено ${money(inv.paid)}` : "",
           Number(inv.paid_manually) > 0 ? el("div", { class: "small muted" },
             `без заявки${inv.paid_manually_on ? ` ${date(inv.paid_manually_on)}` : ""} `,
-            el("button", { type: "button", class: "link", onclick: () => unmarkPaid(inv) }, "снять")) : null),
+            can("supervise") ? el("button", { type: "button", class: "link", onclick: () => unmarkPaid(inv) }, "снять") : "") : null,
+          el("div", { class: "small" },
+            can("supervise") && (Number(inv.paid_manually) > 0 || Number(inv.remaining) > 0)
+              ? el("button", { type: "button", class: "link", onclick: () => paidDateForm(inv) }, "дата оплаты…") : "",
+            " ",
+            el("button", { type: "button", class: "link", onclick: () => invoiceHistory(inv) }, "история"))),
         el("td", {}, ...inv.payments.map((p) => el("div", { class: "small" },
           `заявка № ${p.number} · ${date(p.pay_date)} · ${money(p.amount)} · ${p.status_title}`))),
         el("td", { class: "num" }, money(inv.remaining)),
@@ -1298,6 +1307,63 @@ export async function renderCalendar(view) {
     fillGroups();
     render();
     refreshSummary();
+    dialog.showModal();
+  }
+
+  // дата оплаты вручную — только финансовый директор и администратор (docs/TZ.md, раздел 37, «Детали 29.8»)
+  function paidDateForm(inv) {
+    const today = new Date().toISOString().slice(0, 10);
+    const marked = Number(inv.paid_manually) > 0;
+    const input = el("input", { type: "date", name: "paid_on", max: today, value: inv.paid_manually_on ?? today });
+    const info = el("p", { class: "muted" }, marked
+      ? `Накладная отмечена оплаченной без заявки (${money(inv.paid_manually)} ₽) — поменяется только дата.`
+      : `Оплаченным станет остаток ${money(inv.remaining)} ₽, не запланированный заявками.`);
+    const output = el("div");
+    const apply = el("button", { type: "button" }, "Сохранить");
+    const close = el("button", { type: "button", class: "secondary" }, "Отмена");
+    const dialog = el("dialog", { class: "dialog" },
+      el("h2", {}, `Дата оплаты: ${inv.kind === "advance" ? "аванс" : "накладная"} № ${inv.number}`),
+      el("div", { class: "form" }, el("label", {}, "Дата оплаты"), input), info, output,
+      el("div", { class: "form-actions" }, close, apply));
+    document.body.append(dialog);
+    close.addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => dialog.remove());
+    apply.addEventListener("click", async () => {
+      if (!input.value) { output.replaceChildren(el("p", { class: "error" }, "Укажите дату")); return; }
+      apply.disabled = true;
+      try {
+        await api.post(`/api/supplier-invoices/${inv.id}/paid-date`, { paid_on: input.value });
+        toast(`Дата оплаты № ${inv.number}: ${date(input.value)}`);
+        dialog.close();
+        await loadSuppliers();
+      } catch (err) {
+        output.replaceChildren(el("p", { class: "error" }, err.message));
+        apply.disabled = false;
+      }
+    });
+    dialog.showModal();
+  }
+
+  async function invoiceHistory(inv) {
+    let events;
+    try {
+      events = await api.get(`/api/supplier-invoices/${inv.id}/events`);
+    } catch (err) {
+      toast(err.message, "error");
+      return;
+    }
+    const close = el("button", { type: "button", class: "secondary" }, "Закрыть");
+    const dialog = el("dialog", { class: "dialog" },
+      el("h2", {}, `История: № ${inv.number}`),
+      events.length
+        ? el("table", { class: "plain" }, el("tbody", {}, ...events.map((e) => el("tr", {},
+          el("td", {}, new Date(e.created_at).toLocaleString("ru-RU")), el("td", {}, e.user_name || "—"),
+          el("td", {}, e.details)))))
+        : el("p", { class: "muted" }, "Ручных отметок оплаты не было"),
+      el("div", { class: "form-actions" }, close));
+    document.body.append(dialog);
+    close.addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => dialog.remove());
     dialog.showModal();
   }
 
