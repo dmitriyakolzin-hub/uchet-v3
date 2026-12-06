@@ -1,6 +1,7 @@
 // Форма операции журнала: шапка, проводки, аналитика по выбранным счетам, шаблон статьи.
 import { api } from "./api.js";
 import { openCfoSplit } from "./cfosplit.js";
+import { comboSelect } from "./combobox.js";
 import { operationNotes } from "./notes.js";
 import { money, parseNumber, quantity, sumMoney } from "./format.js";
 import { el, openForm, toast } from "./ui.js";
@@ -27,6 +28,9 @@ const ACTION_TITLES = {
   unposted: "вернул(а) в черновик", cancelled: "аннулировал(а)", restored: "восстановил(а)",
   bulk_edited: "изменил(а) массово",
 };
+
+// аналитика с длинными списками: выбор с поиском по мере ввода (docs/TZ.md, раздел 40, «Детали 32.2»)
+const SEARCH_KINDS = new Set(["counterparty", "contract", "employee", "nomenclature", "fixed_asset"]);
 
 function select(options, value, attrs = {}) {
   const node = el("select", attrs);
@@ -143,7 +147,9 @@ export function openOperation({ ref, org, op, perms, onChanged, opening = false,
           ? el("button", { type: "button", class: "link add-ref", "aria-label": `Новый ${KIND_TITLES[kind].toLowerCase()} (${side === "debit" ? "дебет" : "кредит"})`,
             onclick: () => (kind === "counterparty" ? addCounterparty : addContract)(posting, side) }, "+ новый")
           : null;
-        return el("label", { class: "analytic" }, titleOf(kind), control, add);
+        // длинные списки — с поиском по мере ввода (32.2)
+        const field = SEARCH_KINDS.has(kind) ? comboSelect(control) : control;
+        return el("label", { class: "analytic" }, titleOf(kind), field, add);
       }),
     );
     updateQuantityVisibility(posting);
