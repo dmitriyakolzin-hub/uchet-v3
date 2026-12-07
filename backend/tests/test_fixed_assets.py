@@ -50,7 +50,7 @@ def operation(client, env, postings, op_date="2026-01-10", **extra):
 def purchase(env, asset, amount):
     """Поступление: Дт 08 (ОС) — Кт 60.01 (поставщик)."""
     return {"debit_account_id": env["acc"]["08"], "credit_account_id": env["acc"]["60.01"], "amount": amount,
-            "debit": {"fixed_asset": asset["id"]},
+            "debit": {"fixed_asset": asset["id"], "cfo": asset.get("cfo_id") or env["office"]["id"]},
             "credit": {"counterparty": env["cp"]["id"], "contract": env["contract"]["id"]}}
 
 
@@ -229,12 +229,12 @@ def test_excel_import_with_fixed_asset(client, env):
 
     asset = card(env, inventory_number="ОС-7")
     header = ["Дата*", "Счёт Дт*", "Счёт Кт*", "Сумма*", "Контрагент (ИНН или наименование)", "Договор №",
-              "Основное средство (инв. № или наименование)"]
-    raw = xlsx(header, [["10.01.2026", "08", "60.01", "120000", "7702222222", "1", "ОС-7"]])
+              "Основное средство (инв. № или наименование)", "ЦФО"]
+    raw = xlsx(header, [["10.01.2026", "08", "60.01", "120000", "7702222222", "1", "ОС-7", "Офис"]])
     resp = client.post(f"{env['o']}/import/operations", headers={**env["h"], "Content-Type": XLSX}, content=raw)
     assert resp.status_code == 200 and resp.json()["incomplete"] == [], resp.text
     [created] = client.get(f"{env['o']}/operations", headers=env["h"]).json()["items"]
-    assert created["postings"][0]["debit"] == {"fixed_asset": asset["id"]}
+    assert created["postings"][0]["debit"] == {"fixed_asset": asset["id"], "cfo": env["office"]["id"]}
 
 
 def sale_setup(client, env):
@@ -297,3 +297,16 @@ def test_writeoff(client, env):
     assert [p["amount"] for p in op["postings"]] == ["20000.00", "100000.00"]
     assert client.post(f"/api/fixed-assets/{asset['id']}/dispose", headers=env["ceo"],
                        json={"disposed_on": "2026-04-01", "kind": "writeoff"}).status_code == 403
+
+
+def test_cfo_required_on_08_and_04(client, env):
+    """На 08 и 04 обязателен ЦФО («Детали 33.1»), ЦФУ можно указать."""
+    asset = card(env)
+    posting = purchase(env, asset, "1000")
+    del posting["debit"]["cfo"]
+    resp = client.post(f"{env['o']}/operations?post=true", headers=env["h"],
+                       json={"legal_entity_id": env["le"].id, "op_date": "2026-01-10", "postings": [posting]})
+    assert resp.status_code == 422 and "ЦФО" in resp.json()["detail"]
+    accounts = {a["code"]: a for a in client.get("/api/accounts", headers=env["h"]).json()}
+    for code in ("04", "08"):
+        assert "cfo" in accounts[code]["analytics"], accounts[code]

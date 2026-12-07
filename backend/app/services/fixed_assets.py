@@ -128,12 +128,15 @@ def commission(db: Session, asset: FixedAsset, on_date: dt.date, user: User) -> 
                 f"На счёте 08 по «{asset.name}» на {on_date:%d.%m.%Y} — {investment:.2f} ₽, а стоимость — "
                 f"{asset.cost:.2f} ₽. Сначала проведите поступление (Дт 08 — Кт 60, аналитика «Основное средство») "
                 "или поправьте стоимость")
+        if asset.cfo_id is None:
+            raise AssetError(f"Укажите ЦФО в карточке «{asset.name}» — на счёте 08 ведётся ЦФО")
         ids = _account_ids(db)
         an = AnalyticsIn(fixed_asset=asset.id)
         body = OperationIn(legal_entity_id=asset.legal_entity_id, op_date=on_date,
                            description=f"Ввод в эксплуатацию: {asset.name}",
                            postings=[PostingIn(debit_account_id=ids["01"], credit_account_id=ids["08"],
-                                               amount=asset.cost, debit=an, credit=an)])
+                                               amount=asset.cost, debit=an,
+                                               credit=AnalyticsIn(fixed_asset=asset.id, cfo=asset.cfo_id))])
         op = _posted_operation(db, asset.organization_id, user, body)
     asset.commissioned_on, asset.commission_operation_id = on_date, op.id if op else None
     db.flush()

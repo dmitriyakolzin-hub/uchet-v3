@@ -192,9 +192,9 @@ def build(db: Session, organization_id: int, date_from: dt.date, date_to: dt.dat
     signed = case((base.c.side == "debit", base.c.amount_rub), else_=-base.c.amount_rub)
     start: dict[str, Decimal] = {}
     for account_id, bank_id, cfo_id, entity_id, amount in db.execute(manual_only(
-            select(base.c.account_id, base.c.bank_account, base.c.cfo, base.c.legal_entity_id, func.sum(signed)),
+            select(base.c.account_id, base.c.bank_account, base.c.own_cfo, base.c.legal_entity_id, func.sum(signed)),
             base.c.operation_id)
-            .group_by(base.c.account_id, base.c.bank_account, base.c.cfo, base.c.legal_entity_id)).all():
+            .group_by(base.c.account_id, base.c.bank_account, base.c.own_cfo, base.c.legal_entity_id)).all():
         src = source_of(account_id in cash_ids, bank_id, cfo_id, entity_id)
         start[src.key] = start.get(src.key, ZERO) + Decimal(amount)
 
@@ -216,7 +216,7 @@ def build(db: Session, organization_id: int, date_from: dt.date, date_to: dt.dat
         debit = lines.c.side == "debit"
         rows = db.execute(manual_only(
             select(lines.c.op_date, lines.c.operation_id, Operation.number, lines.c.side, lines.c.account_id,
-                   lines.c.corr_account_id, lines.c.bank_account, lines.c.cfo, lines.c.legal_entity_id,
+                   lines.c.corr_account_id, lines.c.bank_account, lines.c.own_cfo, lines.c.legal_entity_id,
                    lines.c.cash_flow_item,
                    case((debit, Posting.ct_counterparty_id), else_=Posting.dt_counterparty_id),
                    case((debit, Posting.ct_contract_id), else_=Posting.dt_contract_id), lines.c.amount_rub,

@@ -7,11 +7,13 @@ ledger_lines() / select_lines(), поэтому расшифровка всег�
   account_id — счёт этой стороны, corr_account_id — корреспондирующий счёт,
   side — 'debit' / 'credit', amount_rub — сумма в рублях (всегда положительная),
   колонки аналитики этой стороны названы по виду: counterparty, contract, cfo, cash_flow_item …
+  cfo и executor — свои, а если своего ЦФО у стороны нет — со второй стороны проводки (кроме кассы 50);
+  own_cfo — только свой.
 """
 
 import datetime as dt
 
-from sqlalchemy import Select, and_, literal, or_, select, union_all
+from sqlalchemy import Select, and_, case, func, literal, or_, select, union_all
 from sqlalchemy.sql import Subquery
 
 from app.models import Account, Cfo, Operation, Posting
@@ -36,7 +38,23 @@ def _side(side: str, account_col, corr_col):
         Posting.currency_id.label("currency_id"),
         Posting.quantity.label("quantity"),
     ]
-    columns += [getattr(Posting, analytic_column(side, kind)).label(kind) for kind in ANALYTIC_COLUMNS]
+    other = "credit" if side == "debit" else "debit"
+    own_cfo = getattr(Posting, analytic_column(side, "cfo"))
+    # ЦФО кассы (счёт 50) — место хранения денег, а не подразделение затрат: его не заимствуем,
+    # иначе сдача наличных в банк «переносила» бы расчётный счёт в ЦФО кассы
+    other_account = Posting.credit_account_id if side == "debit" else Posting.debit_account_id
+    borrow = other_account.not_in(select(Account.id).where(Account.code.like("50%")))
+    for kind in ANALYTIC_COLUMNS:
+        column = getattr(Posting, analytic_column(side, kind))
+        # ЦФО и ЦФУ стороны без своего ЦФО — со второй стороны проводки (docs/TZ.md, раздел 40, «Детали 33.1»):
+        # платёж Дт 08 [ЦФО] — Кт 51 попадает в ЦФО и по строке денег, поэтому ДДС отбирается по подразделениям
+        if kind == "cfo":
+            column = func.coalesce(own_cfo, case((borrow, getattr(Posting, analytic_column(other, "cfo")))))
+        elif kind == "executor":
+            column = case((and_(own_cfo.is_(None), borrow), getattr(Posting, analytic_column(other, "executor"))),
+                          else_=column)
+        columns.append(column.label(kind))
+    columns += [own_cfo.label("own_cfo")]
     return select(*columns).join(Operation, Operation.id == Posting.operation_id)
 
 

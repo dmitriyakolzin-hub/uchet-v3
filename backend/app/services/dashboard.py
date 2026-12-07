@@ -75,8 +75,8 @@ def money(db: Session, f: ReportFilter, today: dt.date | None = None, forecast: 
     # остатки по источникам на сегодня (или на конец периода, если он раньше)
     lines = f.lines(date_to=as_of, account_ids=money_ids).subquery()  # с переводами: они двигают остаток счёта
     is_cash = lines.c.account_id.in_(cash_ids)
-    rows = db.execute(select(is_cash, lines.c.bank_account, lines.c.cfo, func.coalesce(func.sum(_signed(lines)), 0))
-                      .group_by(is_cash, lines.c.bank_account, lines.c.cfo)).all()
+    rows = db.execute(select(is_cash, lines.c.bank_account, lines.c.own_cfo, func.coalesce(func.sum(_signed(lines)), 0))
+                      .group_by(is_cash, lines.c.bank_account, lines.c.own_cfo)).all()
     bank: dict[int | None, Decimal] = {}
     cash: dict[int | None, Decimal] = {}
     for cash_flag, bank_account, cfo, amount in rows:

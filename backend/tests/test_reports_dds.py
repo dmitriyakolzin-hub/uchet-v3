@@ -123,3 +123,19 @@ def test_dds_xlsx_and_access(client, env):  # noqa: F811
     assert dds(client, env, h=ceo)["by_key"]["closing"]["values"]["total"] == "6500.00"
     other = env["headers_for"](env["other_fd"])
     assert client.get(f"{env['o']}/reports/dds", headers=other, params=PERIOD).status_code == 404
+
+
+def test_dds_cfo_from_other_side(client, env):  # noqa: F811
+    """Платёж Дт 26 [ЦФО] — Кт 51: строка денег получает ЦФО расхода, ДДС отбирается по ЦФО («Детали 33.1»)."""
+    other = client.post(f"{env['o']}/cfos", headers=env["h"], json={"name": "Склад"}).json()
+    spend = {"debit_account_id": env["acc"]["26"], "credit_account_id": env["acc"]["51"], "amount": "700",
+             "debit": {"cfo": env["shop"]["id"], "pl_item": env["art"]["Аренда"]},
+             "credit": {"bank_account": env["main"]["id"], "cash_flow_item": env["art"]["Прочие выплаты"]}}
+    op(client, env, [spend], op_date="2026-10-12")
+    key = f"art:{env['art']['Прочие выплаты']}"
+    assert values(dds(client, env, cfo_id=env["shop"]["id"])["by_key"][key]) == ["-700.00", "0.00", "-700.00"]
+    assert key not in dds(client, env, cfo_id=other["id"])["by_key"]
+    # расшифровка ячейки с тем же ЦФО — та же строка
+    lines = drill(client, env, date_from="2026-10-01", date_to="2026-10-31", period="turnover",
+                  account_id=dds(client, env)["money_account_ids"], cfo_id=env["shop"]["id"], opening=False)
+    assert lines["credit"] == "700.00"
