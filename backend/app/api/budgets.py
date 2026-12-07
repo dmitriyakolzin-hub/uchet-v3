@@ -37,7 +37,7 @@ from app.models import (
     Posting,
     User,
 )
-from app.services import plan, plan_access, plan_methods, report_xlsx, year_model
+from app.services import debts, plan, plan_access, plan_methods, report_xlsx, year_model
 from app.services.report_xlsx import XlsxColumn
 from app.services.articles import labels as article_labels
 from app.services.articles import subtree_ids
@@ -183,7 +183,8 @@ def create_budget(organization_id: int, body: BudgetCreate, user: CurrentUser, d
     except IntegrityError:
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Бюджет на этот период уже есть") from None
-    _new_version(db, budget, user, "", None)
+    version = _new_version(db, budget, user, "", None)
+    debts.lay_auto(db, version, user)  # графики «учитывать в бюджетах» («Детали 33.2»)
     db.commit()
     return _budget_out(db, budget)
 
@@ -211,6 +212,7 @@ def create_version(budget_id: int, body: VersionCreate, user: CurrentUser, db: D
     version = _new_version(db, budget, user, body.name, source)
     if source is not None:
         plan.copy_plan(db, source, version, user)
+    debts.lay_auto(db, version, user)  # графики «учитывать в бюджетах» — по сегодняшнему графику («Детали 33.2»)
     db.commit()
     return _version_out(version)
 

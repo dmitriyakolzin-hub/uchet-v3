@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from app.models import (AccountAnalytic, Article, Contract, Counterparty, CounterpartyAlias, Currency,
                         DebtSchedule, LegalEntity, Operation, Posting, User)
-from app.services import bulk_edit, debt_finder, debts
+from app.services import bulk_edit, debt_calendar, debt_finder, debts
 from app.services.debts import LineIn
 from app.services.suppliers import _norm
 from app.services.supplier_match import similarity
@@ -630,6 +630,7 @@ def apply(db: Session, user: User, org: int, entity: int, date_from: dt.date, ro
             result.updated += 1
         debts.set_lines(db, s, plan_.facts + plan_.forecast)
         debts.refresh(db, s, user)
+        debt_calendar.refresh(db, s)  # срок платежей календаря — по новому графику («Детали 33.2»)
     if stamp:
         cache: dict[int, bool] = {}
         by_op: dict[int, set[str]] = defaultdict(set)

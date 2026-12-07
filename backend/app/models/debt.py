@@ -4,7 +4,7 @@
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, CheckConstraint, Date, ForeignKey, Identity, Numeric, String, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Date, ForeignKey, Identity, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -32,6 +32,8 @@ class DebtSchedule(OrgScoped, Base):
     pl_article_id: Mapped[int | None] = mapped_column(ForeignKey("articles.id", ondelete="RESTRICT"))
     vat_rate: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))  # лизинг: ОПиУ — платёж без НДС
     note: Mapped[str] = mapped_column(String(1000), default="", server_default="")
+    # «учитывать в бюджетах» (docs/TZ.md, «Детали 33.2»): график сам закладывается во все черновики версий
+    in_budget: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
     lines: Mapped[list["DebtScheduleLine"]] = relationship(
         cascade="all, delete-orphan", order_by="DebtScheduleLine.pay_date", passive_deletes=True)

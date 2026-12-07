@@ -16,7 +16,8 @@ from app.api.budgets import _get_version
 from app.api.deps import CurrentUser, DbSession
 from app.core.permissions import Perm
 from app.models import Budget, BudgetVersion, DebtSchedule, Operation, User
-from app.services import debt_finder, debts
+from app.services import debt_calendar, debt_finder, debts
+from app.services.debt_calendar import DebtCalendarError
 from app.services.debts import DebtError
 from app.services.excel_import import XLSX_TYPE
 
@@ -83,8 +84,29 @@ class VersionRef(BaseModel):
     status: str
 
 
+class CalendarTermOut(BaseModel):
+    id: int
+    part: str
+    name: str
+    amount: Decimal
+    day: int
+    valid_from: dt.date
+    valid_to: dt.date | None
+    bank_account_id: int | None
+    article_id: int | None
+
+
+class CalendarDefaults(BaseModel):
+    first_date: dt.date | None
+    day: int | None
+    amounts: dict[str, Decimal]
+
+
 class ScheduleOut(ScheduleIn):
     id: int
+    in_budget: bool
+    calendar: list[CalendarTermOut]
+    calendar_defaults: CalendarDefaults
     organization_id: int
     lines_count: int
     first_date: dt.date | None
@@ -119,7 +141,11 @@ def _out(db: Session, s: DebtSchedule, detail: bool = False) -> ScheduleOut:
         first_date=s.lines[0].pay_date if s.lines else None, last_date=s.lines[-1].pay_date if s.lines else None,
         total_draw=sum((ln.draw for ln in s.lines), zero), total_principal=sum((ln.principal for ln in s.lines), zero),
         total_interest=sum((ln.interest for ln in s.lines), zero), debt_today=debts.debt_at(s, dt.date.today()),
-        versions=_version_refs(db, s),
+        versions=_version_refs(db, s), in_budget=s.in_budget,
+        calendar=[CalendarTermOut(id=t.id, part=t.debt_part or "", name=t.name, amount=t.amount, day=t.day,
+                                  valid_from=t.valid_from, valid_to=t.valid_to, bank_account_id=t.bank_account_id,
+                                  article_id=t.article_id) for t in debt_calendar.terms_of(db, s.id)],
+        calendar_defaults=CalendarDefaults(**vars(debt_calendar.defaults(s))),
     )
     if not detail:
         return ScheduleOut(**data)
@@ -168,9 +194,11 @@ def get_schedule(schedule_id: int, user: CurrentUser, db: DbSession):
 
 
 def _refreshed(db: Session, s: DebtSchedule, user: User) -> None:
+    """График изменился: черновики бюджетов и срок платежей календаря пересчитываются («Детали 33.2», «4 а»)."""
     try:
         debts.refresh(db, s, user)
-    except DebtError as exc:
+        debt_calendar.refresh(db, s)
+    except (DebtError, DebtCalendarError) as exc:
         db.rollback()
         raise _unprocessable(exc) from None
 
@@ -197,6 +225,7 @@ def delete_schedule(schedule_id: int, user: CurrentUser, db: DbSession):
         debts.check_delete(db, s)
     except DebtError as exc:
         raise _unprocessable(exc) from None
+    debt_calendar.remove(db, s)  # неутверждённые заявки календаря не нужны; согласованные и оплаченные остаются
     db.delete(s)
     db.commit()
 
@@ -212,6 +241,63 @@ def put_lines(schedule_id: int, body: list[LineModel], user: CurrentUser, db: Db
     _refreshed(db, s, user)
     db.commit()
     return _out(db, s, detail=True)
+
+
+# --- Платёжный календарь и бюджеты (docs/TZ.md, раздел 36, «Детали 33.2») ---
+
+
+class CalendarIn(BaseModel):
+    first_date: dt.date
+    day: int = Field(ge=1, le=31)
+    amounts: dict[Literal["principal", "interest", "payment"], Amount]
+    bank_account_id: int | None = None
+    cfo_id: int | None = None
+    executor_id: int | None = None
+
+
+@router.post("/debt-schedules/{schedule_id}/calendar", response_model=ScheduleDetail)
+def put_to_calendar(schedule_id: int, body: CalendarIn, user: CurrentUser, db: DbSession):
+    """Перенести график в периодические платежи (повтор заменяет прежние условия графика)."""
+    s = _schedule(db, user, schedule_id, Perm.SUPERVISE)
+    try:
+        debt_calendar.to_calendar(db, s, body.first_date, body.day, body.amounts, body.bank_account_id,
+                                  body.cfo_id, body.executor_id, user)
+    except DebtCalendarError as exc:
+        db.rollback()
+        raise _unprocessable(exc) from None
+    db.commit()
+    return _out(db, s, detail=True)
+
+
+@router.delete("/debt-schedules/{schedule_id}/calendar", response_model=ScheduleDetail)
+def remove_from_calendar(schedule_id: int, user: CurrentUser, db: DbSession):
+    s = _schedule(db, user, schedule_id, Perm.SUPERVISE)
+    debt_calendar.remove(db, s)
+    db.commit()
+    return _out(db, s, detail=True)
+
+
+class InBudgetIn(BaseModel):
+    in_budget: bool
+
+
+class InBudgetOut(BaseModel):
+    schedule: ScheduleDetail
+    versions: int  # в скольких черновиках лежит график
+
+
+@router.post("/debt-schedules/{schedule_id}/in-budget", response_model=InBudgetOut)
+def set_in_budget(schedule_id: int, body: InBudgetIn, user: CurrentUser, db: DbSession):
+    """«Учитывать в бюджетах»: график сам закладывается во все черновики версий; снятие — убирает из черновиков."""
+    s = _schedule(db, user, schedule_id, Perm.SUPERVISE)
+    s.in_budget = body.in_budget
+    try:
+        count = debts.sync_budgets(db, s, user)
+    except DebtError as exc:
+        db.rollback()
+        raise _unprocessable(exc) from None
+    db.commit()
+    return InBudgetOut(schedule=_out(db, s, detail=True), versions=count)
 
 
 class UploadOut(BaseModel):

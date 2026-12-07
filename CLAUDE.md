@@ -1292,3 +1292,10 @@
   «1 об 2 а 3 во всех»). Миграция 0083: обязательный ЦФО на 08 и 04 (с субсчетами). `ledger._side`: ЦФО и ЦФУ стороны без
   своего ЦФО — со второй стороны (кроме кассы 50), колонка `own_cfo` — только свой; остатки касс и счетов в календаре
   и дашборде, закрытие финрезультата (`result.py`) — по `own_cfo`. `asset_accounting` и `fixed_assets.commission` ставят ЦФО на 08. Тестов 484.
+- 2026-12-07 — 33.1 влита (PR 149). Шаг 33.2 (ветка `etap-33-2-debt-calendar`), `docs/TZ.md`, раздел 40 «Детали 33.2» (ответы
+  «1 б, 2 а, 3 а, 4 а»). Миграция 0084: `debt_schedules.in_budget`, `contract_payments.debt_schedule_id`/`debt_part`.
+  `app/services/debt_calendar.py`: `defaults`, `to_calendar` (кредит — principal + interest, лизинг — payment; срок — до месяца
+  последней строки), `remove`, `refresh`; `periodic.ensure` берёт договор графика. `debts.sync_budgets` / `lay_auto`
+  (новые версии и бюджеты в `api/budgets.py`), `refresh` с отметкой — все черновики. API: `POST/DELETE /debt-schedules/{id}/calendar`,
+  `POST /debt-schedules/{id}/in-budget` (SUPERVISE). Интерфейс: колонки «В бюджетах» (галочка) и «В платёжном календаре»,
+  «В календарь…» / «Убрать из календаря». Тестов 487, ui_smoke дополнен.

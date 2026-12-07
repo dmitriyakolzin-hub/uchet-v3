@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.payroll_rates import HOLIDAYS
-from app.models import Contract, ContractPayment, PaymentRequest, User
+from app.models import Contract, ContractPayment, DebtSchedule, PaymentRequest, User
 from app.services import approval, payment_requests as service
 
 HORIZON_MONTHS = 3  # текущий и два следующих
@@ -135,11 +135,14 @@ def ensure(db: Session, organization_id: int, today: dt.date | None = None) -> i
                     changed += 1
                 continue
             date = pay_day(month, current.day)
+            # платёж из графика кредита или лизинга — с договором графика (условия без договора, «Детали 33.2»)
+            debt = db.get(DebtSchedule, current.debt_schedule_id) if current.debt_schedule_id else None
             title = current.name or "Периодический платёж"
             fields = dict(pay_date=date,
                           legal_entity_id=contract.legal_entity_id if contract else current.legal_entity_id,
                           counterparty_id=contract.counterparty_id if contract else current.counterparty_id,
-                          contract_id=contract.id if contract else None, bank_account_id=current.bank_account_id,
+                          contract_id=contract.id if contract else (debt.contract_id if debt else None),
+                          bank_account_id=current.bank_account_id,
                           article_id=current.article_id, cfo_id=current.cfo_id, executor_id=current.executor_id,
                           amount=current.amount,
                           description=(f"{title} за {MONTHS_GENITIVE[month.month - 1]} {month.year}"

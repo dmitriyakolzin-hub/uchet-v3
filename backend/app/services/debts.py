@@ -394,8 +394,48 @@ def laid_versions(db: Session, schedule_id: int) -> list[BudgetVersion]:
     return list(db.scalars(select(BudgetVersion).where(BudgetVersion.id.in_(ids)))) if ids else []
 
 
+def draft_versions(db: Session, organization_id: int) -> list[BudgetVersion]:
+    return list(db.scalars(select(BudgetVersion).join(Budget, Budget.id == BudgetVersion.budget_id)
+                           .where(Budget.organization_id == organization_id, BudgetVersion.status == "draft")
+                           .order_by(BudgetVersion.id)))
+
+
+def sync_budgets(db: Session, s: DebtSchedule, user: User) -> int:
+    """«Учитывать в бюджетах» (docs/TZ.md, «Детали 33.2»): отметка стоит — график заложен во все черновики версий, куда
+    попадают его месяцы; снята (или график в архиве) — убран из черновиков. Утверждённые версии не меняются.
+    Возвращает число черновиков, где лежит график."""
+    count = 0
+    for version in draft_versions(db, s.organization_id):
+        budget = db.get(Budget, version.budget_id)
+        if s.in_budget and s.is_active and cells_of(db, s, budget):
+            lay(db, version, s, user)
+            count += 1
+        else:
+            unlay(db, version, s)
+    return count
+
+
+def lay_auto(db: Session, version: BudgetVersion, user: User) -> int:
+    """Новая версия-черновик получает графики с отметкой «учитывать в бюджетах»; график с ошибкой (нет статьи) пропускается."""
+    budget = db.get(Budget, version.budget_id)
+    count = 0
+    for s in db.scalars(select(DebtSchedule).where(DebtSchedule.organization_id == budget.organization_id,
+                                                   DebtSchedule.in_budget, DebtSchedule.is_active)):
+        try:
+            with db.begin_nested():
+                if cells_of(db, s, budget):
+                    lay(db, version, s, user)
+                    count += 1
+        except DebtError:
+            continue
+    return count
+
+
 def refresh(db: Session, s: DebtSchedule, user: User) -> int:
-    """График изменился — пересчитать его ячейки в черновиках версий, куда он заложен."""
+    """График изменился — пересчитать его ячейки в черновиках версий, куда он заложен
+    (с отметкой «учитывать в бюджетах» — во всех черновиках)."""
+    if s.in_budget:
+        return sync_budgets(db, s, user)
     count = 0
     for version in laid_versions(db, s.id):
         if version.status == "draft":
