@@ -241,6 +241,7 @@ class ContractPayment(Base):
         CheckConstraint("amount > 0", name="amount"),
         CheckConstraint("valid_to IS NULL OR valid_to >= valid_from", name="period"),
         CheckConstraint("frequency IN ('month', 'quarter', 'year')", name="frequency"),
+        CheckConstraint("debt_part IS NULL OR debt_part IN ('principal', 'interest', 'payment')", name="debt_part"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
@@ -259,6 +260,9 @@ class ContractPayment(Base):
     cfo_id: Mapped[int | None] = mapped_column(ForeignKey("cfos.id", ondelete="RESTRICT"))
     executor_id: Mapped[int | None] = mapped_column(ForeignKey("executors.id", ondelete="RESTRICT"))
     description: Mapped[str] = mapped_column(String(500), default="", server_default="")
+    # из графика кредита или лизинга (docs/TZ.md, «Детали 33.2»): часть платежа — тело долга, проценты или лизинговый платёж
+    debt_schedule_id: Mapped[int | None] = mapped_column(ForeignKey("debt_schedules.id", ondelete="CASCADE"), index=True)
+    debt_part: Mapped[str | None] = mapped_column(String(10))
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

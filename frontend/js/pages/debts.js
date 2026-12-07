@@ -1,5 +1,6 @@
 // Вкладка «Кредиты и лизинг» страницы «Бюджеты» (docs/TZ.md, раздел 36, «Детали 28.1»): графики платежей,
-// загрузка графика из Excel, «Заложить в план» версии бюджета (план ДДС и ОПиУ).
+// загрузка графика из Excel, «Заложить в план» версии бюджета (план ДДС и ОПиУ), «учитывать в бюджетах»
+// и перенос в платёжный календарь («Детали 33.2»).
 import { api } from "../api.js";
 import { articleIndex } from "../articles.js";
 import { date, money, parseNumber } from "../format.js";
@@ -224,6 +225,99 @@ export async function renderDebts(box, org) {
     });
   }
 
+  // В платёжный календарь (docs/TZ.md, раздел 36, «Детали 33.2»): периодические платежи с постоянной суммой
+  async function calendarForm(s) {
+    let accounts;
+    let executors;
+    try {
+      [accounts, executors] = await Promise.all([api.get(`/api/organizations/${org.id}/bank-accounts`),
+        api.get(`/api/organizations/${org.id}/executors`)]);
+    } catch (err) {
+      toast(err.message, "error");
+      return;
+    }
+    const d = s.calendar_defaults;
+    const current = Object.fromEntries(s.calendar.map((t) => [t.part, t]));
+    const first = s.calendar[0];
+    const leasing = s.kind === "leasing";
+    const amountOf = (part) => {
+      const v = current[part]?.amount ?? d.amounts[part];
+      return v === undefined || v === null ? "" : money(v);
+    };
+    const accountOptions = [["", "— не выбран —"], ...accounts.filter((a) => a.is_active && a.legal_entity_id === s.legal_entity_id)
+      .map((a) => [String(a.id), `${a.name}${a.number ? ` (…${String(a.number).slice(-4)})` : ""}`])];
+    const fields = [
+      { name: "first_date", label: "Первый платёж (с этого месяца создаются заявки)", type: "date", required: true },
+      { name: "day", label: "Число списания (выходной — рабочий день раньше)", type: "number", required: true },
+      ...(leasing
+        ? [{ name: "payment", label: "Лизинговый платёж в месяц", required: true }]
+        : [{ name: "principal", label: "Основной долг в месяц (статья погашения)" },
+          { name: "interest", label: "Проценты в месяц (статья процентов)" }]),
+      { name: "bank_account_id", label: "Расчётный счёт", type: "select", options: accountOptions },
+      { name: "cfo_id", label: "ЦФО", type: "select", options: [["", "—"], ...refs.cfos.map((c) => [String(c.id), c.code ? `${c.code} ${c.name}` : c.name])] },
+      { name: "executor_id", label: "ЦФУ", type: "select", options: [["", "—"],
+        ...executors.filter((e) => e.is_active).map((e) => [String(e.id), e.code ? `${e.code} ${e.name}` : e.name])] },
+    ];
+    const firstDate = first ? (() => {
+      const [y, m] = first.valid_from.split("-").map(Number);
+      const day = Math.min(first.day, new Date(Date.UTC(y, m, 0)).getUTCDate());
+      return `${first.valid_from.slice(0, 8)}${String(day).padStart(2, "0")}`;
+    })() : d.first_date;
+    openForm({
+      title: `В платёжный календарь: ${s.name}`,
+      fields,
+      values: {
+        first_date: firstDate ?? "", day: String(first?.day ?? d.day ?? ""),
+        payment: amountOf("payment"), principal: amountOf("principal"), interest: amountOf("interest"),
+        bank_account_id: first?.bank_account_id ? String(first.bank_account_id) : (accountOptions[1]?.[0] ?? ""),
+        cfo_id: s.cfo_id ? String(s.cfo_id) : "", executor_id: "",
+      },
+      extra: el("small", { class: "muted" }, "Суммы подставлены из ближайшей строки графика — можно поправить. Платёж будет "
+        + "в календаре ежемесячно до последнего месяца графика, заявки согласует финансовый директор (вкладка «Периодические "
+        + "платежи»). Повторный перенос заменяет прежние платежи графика."),
+      submitText: "Перенести",
+      onSubmit: async (v) => {
+        const num = (x) => (x === "" || x === undefined ? "0" : String(parseNumber(x)));
+        const amounts = leasing ? { payment: num(v.payment) } : { principal: num(v.principal), interest: num(v.interest) };
+        await api.post(`/api/debt-schedules/${s.id}/calendar`, {
+          first_date: v.first_date, day: Number(v.day), amounts,
+          bank_account_id: v.bank_account_id ? Number(v.bank_account_id) : null,
+          cfo_id: v.cfo_id ? Number(v.cfo_id) : null, executor_id: v.executor_id ? Number(v.executor_id) : null,
+        });
+        toast("График перенесён в платёжный календарь");
+        await reload();
+      },
+    });
+  }
+
+  async function fromCalendar(s) {
+    if (!confirm(`Убрать «${s.name}» из платёжного календаря? Неутверждённые заявки удалятся, согласованные и оплаченные останутся.`)) return;
+    try {
+      await api.delete(`/api/debt-schedules/${s.id}/calendar`);
+      toast("Убрано из календаря");
+      await reload();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  async function setInBudget(s, value, input) {
+    try {
+      const result = await api.post(`/api/debt-schedules/${s.id}/in-budget`, { in_budget: value });
+      toast(value ? `Учитывается в бюджетах: черновиков версий — ${result.versions}` : "Убран из черновиков бюджетов");
+      await reload();
+    } catch (err) {
+      input.checked = !value;
+      toast(err.message, "error");
+    }
+  }
+
+  const calendarText = (s) => (s.calendar.length
+    ? el("div", { class: "small" }, ...s.calendar.map((t) => el("div", { style: "white-space: nowrap" },
+      `${money(t.amount)} · ${t.day}-го (${t.part === "interest" ? "проценты" : t.part === "principal" ? "долг" : "платёж"}) · `
+      + `${date(t.valid_from).slice(3)}–${t.valid_to ? date(t.valid_to).slice(3) : "…"}`)))
+    : "");
+
   // Кредиты и лизинг из журнала (docs/TZ.md, раздел 36, «Детали 28.10»)
   async function findForm() {
     const nextYearEnd = `${new Date().getFullYear() + 1}-12`;
@@ -296,10 +390,19 @@ export async function renderDebts(box, org) {
       el("td", { class: "num" }, money(s.total_principal)),
       el("td", { class: "num" }, money(s.total_interest)),
       el("td", { class: "num" }, money(s.debt_today)),
-      el("td", {}, s.versions.map((v) => `${v.budget_title}: ${v.name} (${STATUS[v.status]})`).join("; ")),
+      el("td", {}, (() => {
+        const box = el("input", { type: "checkbox", checked: s.in_budget, disabled: !canEdit || !s.is_active,
+          "aria-label": `Учитывать в бюджетах: ${s.name}` });
+        box.addEventListener("change", () => setInBudget(s, box.checked, box));
+        return el("label", { class: "inline" }, box, " учитывать");
+      })(), el("div", { class: "small muted" }, s.versions.map((v) => `${v.budget_title}: ${v.name} (${STATUS[v.status]})`).join("; "))),
+      el("td", {}, calendarText(s) || el("span", { class: "muted" }, "нет")),
       el("td", { class: "actions" },
         el("button", { type: "button", class: "link", onclick: async () => openLines(await api.get(`/api/debt-schedules/${s.id}`)) }, "График"),
         canEdit ? el("button", { type: "button", class: "link", onclick: () => edit(s) }, "Изменить") : null,
+        canEdit && s.is_active ? el("button", { type: "button", class: "link", onclick: () => calendarForm(s) },
+          s.calendar.length ? "Календарь…" : "В календарь…") : null,
+        canEdit && s.calendar.length ? el("button", { type: "button", class: "link", onclick: () => fromCalendar(s) }, "Убрать из календаря") : null,
         canEdit ? el("button", { type: "button", class: "link danger", onclick: async () => {
           if (!confirm(`Удалить график «${s.name}»? Его ячейки уйдут из черновиков версий.`)) return;
           try {
@@ -314,7 +417,13 @@ export async function renderDebts(box, org) {
       instruction("Графики платежей по кредитам, займам и лизингу. «Заложить в план» раскладывает строки графика по месяцам "
         + "версии бюджета: в план ДДС — получение, погашение и проценты (у лизинга — платёж), в план ОПиУ — проценты "
         + "(у лизинга — платёж без НДС). Ячейки графика видны в сетке плана строкой «(из графиков)» и руками не правятся; "
-        + "изменили график — черновики версий пересчитываются сами.",
+        + "изменили график — черновики версий пересчитываются сами. Галочка «учитывать» в колонке «В бюджетах» закладывает "
+        + "график во все черновики версий (и в новые версии) — так годовой план и «Модель года» считают платежи по кредитам "
+        + "и лизингу; снимете — график уйдёт из черновиков.",
+        el("br"),
+        "«В календарь…» — периодические платежи в платёжном календаре: дата первого платежа, число списания и сумма в месяц "
+        + "(у кредита — отдельно основной долг и проценты, по своим статьям ДДС). Платёж идёт до последнего месяца графика; "
+        + "график изменился — срок пересчитывается сам.",
         el("br"),
         "«Загрузить сводку…» — расшифровка кредитов и лизинга на дату (Excel: банк / лизингодатель, № и дата договора, остаток, "
         + "дата погашения, платёж или погашение в месяц, проценты). Программа находит договоры и оплаты по ним в журнале, "
@@ -329,7 +438,7 @@ export async function renderDebts(box, org) {
       schedules.length
         ? el("table", { class: "recon versions debts" },
           el("thead", {}, el("tr", {}, ...["Вид", "Название", "Кредитор", "Период", "Получение", "Погашение / платежи", "Проценты",
-            "Долг сегодня", "Заложен в версии", ""].map((t) => el("th", {}, t)))),
+            "Долг сегодня", "В бюджетах", "В платёжном календаре", ""].map((t) => el("th", {}, t)))),
           el("tbody", {}, ...rows))
         : el("p", { class: "muted" }, "Графиков пока нет."));
   }
