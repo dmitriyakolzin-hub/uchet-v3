@@ -96,7 +96,7 @@ def test_investments_report(client, inv, db):
     supplier = {"counterparty": env["cp"]["id"], "contract": env["contract"]["id"]}
     for op_date, posting in [
         ("2027-01-10", {"debit_account_id": acc["08"], "credit_account_id": acc["60.01"], "amount": "80000",
-                        "debit": {"fixed_asset": asset["id"]}, "credit": supplier}),
+                        "debit": {"fixed_asset": asset["id"], "cfo": env["shop"]["id"]}, "credit": supplier}),
         ("2027-01-20", {"debit_account_id": acc["60.01"], "credit_account_id": acc["50"], "amount": "60000",
                         "debit": supplier, "credit": {"cfo": env["shop"]["id"],
                                                       "cash_flow_item": env["art"]["Покупка основных средств"]}}),

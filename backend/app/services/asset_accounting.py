@@ -98,6 +98,8 @@ def account(db: Session, items: list[AssetItem], user: User, *, kind: str, on_da
         if depreciation is None or depreciation.organization_id != org or not depreciation.is_pl \
                 or depreciation.debit_account_id is None or is_group(db, depreciation.id):
             raise AccountingError("Статья амортизации — статья ОПиУ с шаблоном проводки, без подстатей")
+        if any(i.cfo_id is None for i in items):
+            raise AccountingError("У единиц должно быть место (ЦФО) — на счёте 08 ведётся ЦФО")
         ids = _accounts(db, "08", "60.01")
         for item in items:
             src = source_request(db, item)  # инвестиционная заявка — карточка ОС в её инвестпроекте (21.3)
@@ -113,7 +115,7 @@ def account(db: Session, items: list[AssetItem], user: User, *, kind: str, on_da
                     legal_entity_id=item.legal_entity_id, op_date=on_date,
                     description=f"Поступление основного средства: {item.name} ({item.number})",
                     postings=[PostingIn(debit_account_id=ids["08"], credit_account_id=ids["60.01"],
-                                        amount=item.purchase_price, debit=AnalyticsIn(fixed_asset=fa.id),
+                                        amount=item.purchase_price, debit=AnalyticsIn(fixed_asset=fa.id, cfo=item.cfo_id),
                                         credit=supplier)]))
                 item.accounting_operation_id = op.id
             if commission_on is not None:

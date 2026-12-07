@@ -38,8 +38,9 @@ def _ids(db: Session, codes) -> list[int]:
 
 
 def _balances(db: Session, organization_id: int, legal_entity_id: int, roots, on_date: dt.date,
-              key=("account_id", "cfo", "pl_item")) -> dict[tuple, Decimal]:
-    """Сальдо (дебет − кредит) на конец дня по счетам roots с субсчетами, по группам key."""
+              key=("account_id", "own_cfo", "pl_item")) -> dict[tuple, Decimal]:
+    """Сальдо (дебет − кредит) на конец дня по счетам roots с субсчетами, по группам key.
+    ЦФО — только свой (own_cfo): закрываются остатки самих счетов, а не ЦФО со второй стороны проводки."""
     lines = select_lines(organization_id, account_ids=_ids(db, roots), date_to=on_date,
                          legal_entity_id=legal_entity_id).subquery()
     signed = case((lines.c.side == "debit", lines.c.amount_rub), else_=-lines.c.amount_rub)
@@ -151,7 +152,7 @@ def pending(db: Session, organization_id: int, year: int, month: int) -> list[st
         lines = select_lines(organization_id, account_ids=_ids(db, roots), date_to=end,
                              legal_entity_id=entity.id).subquery()
         signed = case((lines.c.side == "debit", lines.c.amount_rub), else_=-lines.c.amount_rub)
-        left = db.execute(select(lines.c.account_id).group_by(lines.c.account_id, lines.c.cfo, lines.c.pl_item)
+        left = db.execute(select(lines.c.account_id).group_by(lines.c.account_id, lines.c.own_cfo, lines.c.pl_item)
                           .having(func.sum(signed) != 0).limit(1)).first()
         if left:
             names.append(entity.short_name)

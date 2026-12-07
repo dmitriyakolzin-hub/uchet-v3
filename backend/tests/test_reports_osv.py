@@ -54,9 +54,9 @@ def test_osv_with_drafts_and_filters(client, data, db):
     rows = {r["code"]: r for r in get(client, data, "osv", drafts=True)["rows"]}
     assert rows["51"]["credit"] == "3500.00"
 
-    # ЦФО: только проводки с ЦФО из ветки — счёт 26
+    # ЦФО: проводки с ЦФО из ветки — счёт 26 и его корреспонденция 60.01 (ЦФО со второй стороны, «Детали 33.1»)
     rows = {r["code"]: r for r in get(client, data, "osv", cfo_id=data["shop"]["id"])["rows"]}
-    assert list(rows) == ["26"]
+    assert list(rows) == ["26", "60", "60.01"]
 
     # другое юрлицо организации — пусто
     from app.models import LegalEntity

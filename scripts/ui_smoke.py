@@ -1292,6 +1292,7 @@ with sync_playwright() as p:
     d.locator("[name=credit_account]").select_option(label="60.01 Расчёты с поставщиками и подрядчиками")
     d.locator("[name=amount]").fill("120000")
     d.locator("[aria-label='Основное средство (дебет)']").select_option(label="Ноутбук (ОС-1)")
+    d.locator("[aria-label='ЦФО (дебет)']").select_option(index=1)  # на 08 ЦФО обязателен (шаг 33.1)
     d.locator("[aria-label='Контрагент (кредит)']").select_option(label="Поставщик Плюс (7701111111)")
     d.locator("[aria-label='Договор (кредит)']").select_option(index=1)
     d.locator("[name=description]").fill("Покупка ноутбука")
