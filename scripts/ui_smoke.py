@@ -1497,6 +1497,21 @@ with sync_playwright() as p:
     d.locator("button[type=submit]").click()
     expect(page.locator(".toast")).to_contain_text("Статус изменён")
     expect(mreq).to_contain_text("На согласовании")
+    # загрузка заявок из Excel (шаг 34.1): шаблон → строка → «Загрузить из Excel» → черновик
+    with page.expect_download() as dl:
+        page.click("button:visible:has-text('Шаблон Excel')")
+    tpl = f"{OUT}/asset_requests_tpl.xlsx"
+    dl.value.save_as(tpl)
+    from openpyxl import load_workbook
+    wb = load_workbook(tpl)
+    cfo_label = wb["Справочники"].cell(row=2, column=2).value
+    wb["Заявки"].append(["Сканер штрихкодов", 3, None, cfo_label])
+    wb.save(f"{OUT}/asset_requests.xlsx")
+    page.locator("input[aria-label='Файл заявок']").set_input_files(f"{OUT}/asset_requests.xlsx")
+    d = page.locator("dialog[open]")
+    expect(d).to_contain_text("Создано черновиков: 1")
+    d.locator("button:has-text('Понятно')").click()
+    expect(page.locator("table.asset-requests tbody tr", has_text="Сканер штрихкодов")).to_contain_text("Черновик")
     page.click("button.tab:has-text('Лизинг')")
     lrow = page.locator("tr.lease-row", has_text="№ ЛД-1")
     expect(lrow).to_contain_text("30 000,00")

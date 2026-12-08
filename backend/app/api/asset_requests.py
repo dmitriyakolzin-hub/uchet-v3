@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.api.access import (
     branch_ids,
@@ -53,12 +54,14 @@ from app.models.asset import (
     AssetRequest,
     AssetRequestEvent,
 )
+from app.services import asset_request_import as request_import
 from app.services import asset_requests as service
 from app.services import asset_route as route
 from app.services import leasing
 from app.services import assets as asset_service
 from app.services.articles import labels as article_labels
 from app.services.asset_requests import AssetRequestError
+from app.services.excel_import import XLSX_TYPE, ExcelError, RowError
 from app.services.payment_requests import STATUS_TITLES as PAYMENT_STATUS_TITLES
 
 FILE_TYPES = asset_files.FILE_TYPES
@@ -532,6 +535,73 @@ def create_request(organization_id: int, body: RequestIn, user: CurrentUser, db:
     db.flush()
     service.event(db, req, user, "created")
     return _save(db, req, scope)
+
+
+class ImportErrorOut(BaseModel):
+    row: int
+    error: str
+
+
+class ImportOut(BaseModel):
+    rows: int
+    created: list[int]  # номера созданных заявок
+    errors: list[ImportErrorOut]
+
+
+@router.get("/organizations/{organization_id}/asset-requests/template.xlsx")
+def import_template(organization_id: int, user: CurrentUser, db: DbSession):
+    """Шаблон загрузки заявок из Excel (docs/TZ.md, «Детали 34.1»)."""
+    _need(Scope(db, user, organization_id), Perm.ASSET_REQUEST)
+    return Response(request_import.template(db, organization_id), media_type=XLSX_TYPE,
+                    headers={"Content-Disposition": 'attachment; filename="asset_requests.xlsx"'})
+
+
+@router.post("/organizations/{organization_id}/asset-requests/import", response_model=ImportOut)
+async def import_requests(organization_id: int, request: Request, user: CurrentUser, db: DbSession):
+    """Тело — файл .xlsx как есть. Все строки без ошибок — заявки-черновики; ошибка хотя бы в одной — ничего."""
+    raw = await request.body()
+    if not raw:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Файл пуст")
+    if len(raw) > MAX_FILE_BYTES:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, detail="Файл больше 10 МБ")
+    return await run_in_threadpool(_import_requests, organization_id, raw, user, db)
+
+
+def _import_requests(organization_id: int, raw: bytes, user: User, db: Session) -> ImportOut:
+    scope = Scope(db, user, organization_id)
+    _need(scope, Perm.ASSET_REQUEST)
+    try:
+        rows, errors = request_import.parse(db, organization_id, raw)
+    except ExcelError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    total = len(rows) + len(errors)
+    created: list[AssetRequest] = []
+    for number, data in rows:
+        if errors:  # при ошибке не создаём ничего — только проверяем остальные строки
+            try:
+                _place(db, scope, organization_id, data)
+            except HTTPException as exc:
+                errors.append(RowError(number, exc.detail))
+            continue
+        try:
+            data = _place(db, scope, organization_id, data)
+            req = AssetRequest(organization_id=organization_id, number=service.next_number(db, organization_id),
+                               created_by=user.id, **data)
+            db.add(req)
+            db.flush()
+            service.validate(db, req)
+            service.event(db, req, user, "created", "загружена из Excel")
+            created.append(req)
+        except HTTPException as exc:
+            errors.append(RowError(number, exc.detail))
+        except AssetRequestError as exc:
+            errors.append(RowError(number, str(exc)))
+    if errors:
+        db.rollback()
+        return ImportOut(rows=total, created=[],
+                         errors=[ImportErrorOut(row=e.row, error=e.error) for e in sorted(errors, key=lambda e: e.row)])
+    db.commit()
+    return ImportOut(rows=total, created=[r.number for r in created], errors=[])
 
 
 @router.get("/asset-requests/{request_id}", response_model=RequestOut)

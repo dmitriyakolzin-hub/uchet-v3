@@ -49,13 +49,54 @@ export function assetRequestsTab(box, ctx) {
         + "вернуть на доработку может тот, у кого заявка, или финансовый директор. Финансовый директор принимает "
         + "решение: наименование, поставщик, ответственный, вариант закупки — оплата попадает в платёжный календарь "
         + "(лизинг — периодическим платежом). Поставку отмечают оператор АХО или ЦФУ, который закупает: заказано → "
-        + "отгружено → доставлено → приёмка. Заявки сверх бюджета — отдельным списком «Сверх бюджета»."),
+        + "отгружено → доставлено → приёмка. Заявки сверх бюджета — отдельным списком «Сверх бюджета». "
+        + "Много заявок сразу — «Шаблон Excel» → заполнить → «Загрузить из Excel»: заявки создаются черновиками "
+        + "(проверьте и подайте); если в какой-то строке ошибка, не загружается ничего, ошибки — по номерам строк."),
       el("div", { class: "filters" },
         can("asset_request") ? el("button", { type: "button", onclick: () => editRequest(null) }, "+ Заявка на имущество") : "",
+        ...(can("asset_request") ? excelButtons() : []),
         el("label", { class: "inline" }, "Статус ", status),
         el("label", { class: "check" }, mineBox, " Мои")),
       listBox,
     );
+  }
+
+  /** Загрузка заявок из Excel (docs/TZ.md, «Детали 34.1»): черновики; ошибка в строке — не грузится ничего. */
+  function excelButtons() {
+    const input = el("input", { type: "file", accept: ".xlsx", hidden: true, "aria-label": "Файл заявок" });
+    input.addEventListener("change", async () => {
+      const file = input.files[0];
+      input.value = "";
+      if (!file) return;
+      let r;
+      try {
+        r = await api.upload(`/api/organizations/${ctx.org().id}/asset-requests/import`, file);
+      } catch (err) {
+        toast(err.message, "error");
+        return;
+      }
+      const dialog = el("dialog", { class: "dialog wide" },
+        el("h2", {}, r.errors.length ? `Заявки не загружены: ${file.name}` : `Заявки загружены: ${file.name}`),
+        el("ul", {},
+          el("li", {}, `Строк в файле: ${r.rows}`),
+          r.errors.length
+            ? el("li", {}, "Есть ошибки — не загружено ничего. Исправьте строки и загрузите файл снова.")
+            : el("li", {}, `Создано черновиков: ${r.created.length}` + (r.created.length ? ` (№ ${r.created[0]}–${r.created[r.created.length - 1]})` : ""))),
+        ...(r.errors.length ? [el("h3", {}, `Строки с ошибками: ${r.errors.length}`),
+          el("ul", { class: "error-list" }, ...r.errors.map((e) => el("li", {}, `Строка ${e.row}: ${e.error}`)))] : []),
+        el("div", { class: "form-actions" }, el("button", { type: "button", onclick: () => dialog.close() }, "Понятно")));
+      document.body.append(dialog);
+      dialog.addEventListener("close", () => dialog.remove());
+      dialog.showModal();
+      if (!r.errors.length) load();
+    });
+    return [
+      el("button", { type: "button", class: "secondary", onclick: () => api.download(
+        `/api/organizations/${ctx.org().id}/asset-requests/template.xlsx`, "zayavki_na_imushchestvo.xlsx")
+        .catch((err) => toast(err.message, "error")) }, "Шаблон Excel"),
+      el("button", { type: "button", class: "secondary", onclick: () => input.click() }, "Загрузить из Excel"),
+      input,
+    ];
   }
 
   async function load() {
