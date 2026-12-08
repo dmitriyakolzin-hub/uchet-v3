@@ -1540,11 +1540,23 @@ with sync_playwright() as p:
     d = page.locator("dialog[open]")
     d.locator("[name=pledge_id]").select_option(label="Поставщик Плюс, № З-1")
     d.locator("button[type=submit]").click()
-    expect(chairs.first).to_contain_text("залог: Поставщик Плюс, № З-1")
+    expect(chairs.first).to_contain_text("Поставщик Плюс, № З-1")  # колонка «Залог» (34.2)
+    expect(page.locator(".tabulator.sticky-head").first).to_be_visible()
     page.click("button.tab:has-text('Залоги')")
     expect(prow).to_contain_text("2 карт.")
     expect(prow).to_contain_text("7 000,00")
     page.screenshot(path=f"{OUT}/41c_pledges.png", full_page=True)
+    # отметить по списку номеров (шаг 34.2): уведомление в cp1251
+    with open(f"{OUT}/pledge_list.txt", "wb") as fh:
+        fh.write("Номер имущества: ИН-000001\nНомер имущества: ЯЯ-999999\n".encode("cp1251"))
+    with page.expect_file_chooser() as fc:
+        prow.locator("button:has-text('Отметить по списку')").click()
+    fc.value.set_files(f"{OUT}/pledge_list.txt")
+    d = page.locator("dialog[open]")
+    expect(d).to_contain_text("Номеров в файле: 2")
+    expect(d).to_contain_text("Не найдено в реестре: 1")
+    expect(d).to_contain_text("ЯЯ-999999")
+    d.locator("button.secondary").click()
     # общий список имущества (шаг 30.2): лист «ЛИЗИНГ» — окно сопоставления, проверка, загрузка
     page.click("button.tab:has-text('Реестр')")
     from openpyxl import Workbook

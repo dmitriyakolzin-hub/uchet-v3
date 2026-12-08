@@ -84,6 +84,7 @@ export async function renderAssets(view) {
   const isHead = () => ["cfo_head", "executor_head"].includes(org.role);
 
   const table = makeTable(tableBox, {
+    fitWindow: true, // шапка прилипает к верху окна
     index: "id",
     selectableRows: "highlight",
     columns: [
@@ -103,8 +104,8 @@ export async function renderAssets(view) {
         formatter: (c) => `<span class="badge asset-${c.getRow().getData().status}">${escape(c.getValue())}</span>`
           + (c.getRow().getData().in_transfer ? '<div class="muted small">перемещается</div>' : "")
           + (c.getRow().getData().in_disposal ? '<div class="muted small">на выбытии</div>' : "") },
-      { title: "Владение", field: "ownership_title", width: 130, formatter: (c) => escape(c.getValue())
-        + (c.getRow().getData().pledge_name ? `<div class="muted small">залог: ${escape(c.getRow().getData().pledge_name)}</div>` : "") },
+      { title: "Владение", field: "ownership_title", width: 120 },
+      { title: "Залог", field: "pledge_name", width: 160, tooltip: true, formatter: (c) => escape(c.getValue() || "") },
       { title: "Учёт", field: "accounting_title", width: 150, formatter: (c) => escape(c.getValue() || "—") },
       { title: "Цена, ₽", field: "purchase_price", width: 120, hozAlign: "right", formatter: (c) => (c.getValue() ? money(c.getValue()) : "") },
     ],
