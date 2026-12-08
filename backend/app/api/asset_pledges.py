@@ -8,7 +8,7 @@ import datetime as dt
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Response, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -19,6 +19,8 @@ from app.api.deps import CurrentUser, DbSession
 from app.core.permissions import Perm
 from app.models import AssetItem, AssetPledge, Counterparty, LegalEntity
 from app.models.asset import PLEDGE_STATUSES
+from app.services import asset_pledge_match as matcher
+from app.services import assets as service
 
 router = APIRouter(prefix="/api", tags=["Имущество"])
 
@@ -144,3 +146,68 @@ def delete_pledge(pledge_id: int, user: CurrentUser, db: DbSession) -> Response:
     db.delete(pledge)
     db.commit()
     return Response(status_code=204)
+
+
+# --- отметить имущество по списку номеров (docs/TZ.md, раздел 40, «Детали 34.2») ---
+
+MAX_FILE = 10 * 1024 * 1024
+
+
+class MatchItemOut(BaseModel):
+    file_number: str  # номер, как в файле
+    id: int
+    number: str
+    name: str
+    status: str  # will — будет отмечено; already — уже в этом залоге; other — в другом залоге (перенесём); disposed — выбыло
+    other_pledge: str = ""
+
+
+class MatchOut(BaseModel):
+    numbers: int  # номеров в файле
+    items: list[MatchItemOut]
+    missing: list[str]  # номера, которых нет в реестре
+    marked: int  # отмечено (при dry_run — будет отмечено)
+    in_pledge_not_in_file: int  # в этом залоге, но нет в списке (не меняются)
+
+
+@router.post("/asset-pledges/{pledge_id}/match", response_model=MatchOut)
+async def match_pledge(pledge_id: int, request: Request, user: CurrentUser, db: DbSession, dry_run: bool = True):
+    """Тело — файл со списком номеров (текст или Excel). dry_run — только показать, что будет отмечено."""
+    pledge = _pledge(db, user, pledge_id)
+    scope = Scope(db, user, pledge.organization_id)
+    raw = await request.body()
+    if len(raw) > MAX_FILE:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Файл больше 10 МБ")
+    found = matcher.match(db, pledge.organization_id, raw)
+    if not found.numbers:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            detail="В файле не найдено номеров вида «БП-001412»")
+    labels = service.Labels.load(db, pledge.organization_id)
+    out: list[MatchItemOut] = []
+    to_mark: dict[int, AssetItem] = {}
+    for file_number, items in found.found.items():
+        for item in items:
+            if not scope.visible(item):
+                continue
+            if item.status == "disposed":
+                state = "disposed"
+            elif item.pledge_id == pledge.id:
+                state = "already"
+            else:
+                state = "other" if item.pledge_id else "will"
+                to_mark[item.id] = item
+            out.append(MatchItemOut(file_number=file_number, id=item.id, number=item.number, name=item.name,
+                                    status=state, other_pledge=labels.pledges.get(item.pledge_id, "") if state == "other" else ""))
+    listed = {i.id for i in out}
+    extra = db.scalar(select(func.count()).select_from(AssetItem).where(
+        AssetItem.pledge_id == pledge.id, AssetItem.id.notin_(listed or {0})))
+    if not dry_run:
+        for item in to_mark.values():
+            before = service.snapshot(item)
+            item.pledge_id = pledge.id
+            details = service.changes_text(labels, before, {"pledge_id": pledge.id})
+            if details:
+                service.event(db, item, user, "bulk_edited", details + " (по списку номеров)")
+        db.commit()
+    return MatchOut(numbers=len(found.numbers), items=out, missing=found.missing, marked=len(to_mark),
+                    in_pledge_not_in_file=extra or 0)
