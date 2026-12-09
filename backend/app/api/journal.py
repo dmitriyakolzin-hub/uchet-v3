@@ -6,10 +6,10 @@
 
 import datetime as dt
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, object_session
 
 from app.api.access import (
@@ -199,6 +199,19 @@ def _filtered(db: Session, user: User, organization_id: int, f: dict, skip: str 
         query = query.where(Operation.description.ilike(f"%{f['q']}%"))
     if f["opening"] is not None:
         query = query.where(Operation.is_opening == f["opening"])
+    amount = f.get("amount")
+    if amount:  # сумма операции в рублях — как в колонке «Сумма» (docs/TZ.md, раздел 40, «Детали 35.1»)
+        totals = (select(Posting.operation_id, func.coalesce(func.sum(Posting.amount_rub), 0).label("total"))
+                  .join(Operation, Operation.id == Posting.operation_id)
+                  .where(Operation.organization_id == organization_id)
+                  .group_by(Posting.operation_id).subquery())
+        op, a, b = amount
+        if op == "between" and a is not None and b is not None and a > b:
+            a, b = b, a
+        cond = {"eq": lambda: totals.c.total == a, "gt": lambda: totals.c.total > a, "lt": lambda: totals.c.total < a,
+                "between": lambda: and_(*([totals.c.total >= a] if a is not None else []),
+                                        *([totals.c.total <= b] if b is not None else []))}[op]()
+        query = query.where(Operation.id.in_(select(totals.c.operation_id).where(cond)))
     article_id = f["article_id"] if skip != "article_id" else None
     if article_id:
         # статья в шапке или в аналитике проводок
@@ -220,10 +233,20 @@ def _filtered(db: Session, user: User, organization_id: int, f: dict, skip: str 
     return query
 
 
-def _filters(date_from, date_to, status_, legal_entity_id, account_id, counterparty_id, article_id, q, opening) -> dict:
+def _filters(date_from, date_to, status_, legal_entity_id, account_id, counterparty_id, article_id, q, opening,
+             amount_op=None, amount=None, amount_to=None) -> dict:
+    money = None
+    if amount_op == "between" and (amount is not None or amount_to is not None):
+        money = ("between", amount, amount_to)
+    elif amount_op in ("eq", "gt", "lt") and amount is not None:
+        money = (amount_op, amount, None)
     return {"date_from": date_from, "date_to": date_to, "status": status_, "legal_entity_id": legal_entity_id,
             "account_id": account_id, "counterparty_id": counterparty_id, "article_id": article_id, "q": q,
-            "opening": opening}
+            "opening": opening, "amount": money}
+
+
+AmountOpQ = Annotated[Literal["eq", "gt", "lt", "between"] | None, Query()]
+AmountQ = Annotated[Decimal | None, Query(max_digits=18, decimal_places=2)]
 
 
 StatusQ = Annotated[list[str] | None, Query(alias="status")]
@@ -248,12 +271,16 @@ def list_operations(
     article_id: ArticleQ = None,
     q: SearchQ = None,
     opening: bool | None = None,  # true — только ввод остатков, false — без него, не указано — все
+    amount_op: AmountOpQ = None,  # сумма: равно / больше / меньше / диапазон
+    amount: AmountQ = None,
+    amount_to: AmountQ = None,
     limit: Annotated[int, Query(ge=1, le=1000)] = 200,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> OperationList:
     _journal_viewer(db, user, organization_id)
     query = _filtered(db, user, organization_id, _filters(date_from, date_to, status_, legal_entity_id, account_id,
-                                                          counterparty_id, article_id, q, opening))
+                                                          counterparty_id, article_id, q, opening,
+                                                          amount_op, amount, amount_to))
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     ops = db.scalars(query.order_by(Operation.op_date.desc(), Operation.number.desc()).limit(limit).offset(offset))
     return OperationList(items=[operation_out(op) for op in ops], total=total)
@@ -273,11 +300,15 @@ def operation_facets(
     article_id: ArticleQ = None,
     q: SearchQ = None,
     opening: bool | None = None,
+    amount_op: AmountOpQ = None,
+    amount: AmountQ = None,
+    amount_to: AmountQ = None,
 ) -> dict[str, list]:
     """Значения для фильтров журнала (docs/TZ.md, раздел 25): что есть у операций, отобранных остальными фильтрами
     (свой фильтр не применяется — в нём можно отметить ещё значения). Счета — вместе с их родителями."""
     _journal_viewer(db, user, organization_id)
-    f = _filters(date_from, date_to, status_, legal_entity_id, account_id, counterparty_id, article_id, q, opening)
+    f = _filters(date_from, date_to, status_, legal_entity_id, account_id, counterparty_id, article_id, q, opening,
+                 amount_op, amount, amount_to)
     result: dict[str, list] = {}
     for facet in FACETS:
         ids = _filtered(db, user, organization_id, f, skip=facet).with_only_columns(Operation.id).subquery()

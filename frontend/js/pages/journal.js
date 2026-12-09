@@ -2,7 +2,7 @@
 import { api } from "../api.js";
 import { articleIndex } from "../articles.js";
 import { openBulkEdit } from "../bulkedit.js";
-import { date, isoDate, money, sumMoney, yearBounds } from "../format.js";
+import { date, isoDate, money, parseNumber, sumMoney, yearBounds } from "../format.js";
 import { notesButton, setPendingNote } from "../notes.js";
 import { openOperation } from "../opform.js";
 import { multiSelect } from "../multiselect.js";
@@ -88,6 +88,32 @@ export async function renderJournal(view) {
     counterparty_id: multiSelect({ label: "Контрагенты", allLabel: "Все контрагенты", onChange: () => load() }),
     article_id: multiSelect({ label: "Статьи", allLabel: "Все статьи", onChange: () => load() }),
   };
+  // фильтр по сумме операции: равно / больше / меньше / от–до (docs/TZ.md, раздел 40, «Детали 35.1»)
+  const amountOp = el("select", { "aria-label": "Сумма: условие" },
+    ...[["", "Сумма — любая"], ["eq", "Сумма ="], ["gt", "Сумма >"], ["lt", "Сумма <"], ["between", "Сумма от–до"]]
+      .map(([v, t]) => el("option", { value: v }, t)));
+  const amountFrom = el("input", { type: "text", inputmode: "decimal", class: "amount-input", placeholder: "сумма", "aria-label": "Сумма", hidden: true });
+  const amountTo = el("input", { type: "text", inputmode: "decimal", class: "amount-input", placeholder: "до", "aria-label": "Сумма до", hidden: true });
+  const amountBox = el("span", { class: "amount-filter" }, amountOp, amountFrom, amountTo);
+  function syncAmount() {
+    amountFrom.hidden = !amountOp.value;
+    amountTo.hidden = amountOp.value !== "between";
+    amountFrom.placeholder = amountOp.value === "between" ? "от" : "сумма";
+  }
+  amountOp.addEventListener("change", () => { syncAmount(); if (amountFrom.value || amountTo.value) load(); });
+  for (const node of [amountFrom, amountTo]) node.addEventListener("change", load);
+  function amountParams(params) {
+    if (!amountOp.value) return;
+    const a = parseNumber(amountFrom.value);
+    const b = amountOp.value === "between" ? parseNumber(amountTo.value) : null;
+    for (const [key, v] of [["amount", a], ["amount_to", b]]) {
+      if (v !== null && !/^-?\d+(\.\d{1,2})?$/.test(v)) throw new Error(`Сумма: «${key === "amount" ? amountFrom.value : amountTo.value}» — не число`);
+    }
+    if (a === null && b === null) return;
+    params.set("amount_op", amountOp.value);
+    if (a !== null) params.set("amount", a);
+    if (b !== null) params.set("amount_to", b);
+  }
   f.date_from.value = periodStart;
   f.date_to.value = periodEnd;
 
@@ -134,7 +160,7 @@ export async function renderJournal(view) {
   view.replaceChildren(
     el("div", { class: "page-head" }, el("h1", {}, "Журнал операций"), el("label", { class: "inline" }, "Организация ", orgSelect),
       notes.button),
-    el("div", { class: "filters" }, f.date_from, f.date_to, ...Object.values(ms).map((m) => m.node), f.q),
+    el("div", { class: "filters" }, f.date_from, f.date_to, ...Object.values(ms).map((m) => m.node), amountBox, f.q),
     el("div", { class: "page-head" }, summary, el("div", { class: "inline" }, internalButton, newButton)),
     bulkBar,
     tableBox,
@@ -221,16 +247,25 @@ export async function renderJournal(view) {
     dialog.showModal();
   }
 
+  let loadToken = 0;  // запоздавший ответ прежнего запроса не затирает новый
   async function load() {
+    const token = ++loadToken;
     const params = new URLSearchParams({ limit: LIMIT, opening: "false" });
     for (const [key, node] of Object.entries(f)) if (node.value) params.set(key, node.value);
     for (const [key, m] of Object.entries(ms)) for (const v of m.values()) params.append(key, v);
+    try {
+      amountParams(params);
+    } catch (err) {
+      toast(err.message, "error");
+      return;
+    }
     const facetParams = new URLSearchParams(params);
     facetParams.delete("limit");
     const [data, found] = await Promise.all([
       api.get(`/api/organizations/${org.id}/operations?${params}`),
       api.get(`/api/organizations/${org.id}/operations/facets?${facetParams}`),
     ]);
+    if (token !== loadToken) return;
     facets = found;
     fillFilterLists();
     await table.setData(data.items);
