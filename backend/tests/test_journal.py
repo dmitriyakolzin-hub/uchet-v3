@@ -376,6 +376,31 @@ def test_list_filters(client, env):
     assert ids(article_id=[env["art"]["Аренда"]]) == []
 
 
+def test_list_amount_filter(client, env):
+    """Фильтр по сумме операции: равно, больше, меньше, диапазон (docs/TZ.md, раздел 40, «Детали 35.1»)."""
+    a = create(client, env, payment(env, amount="1000.00"), post=True).json()["id"]
+    b = create(client, env, payment(env, amount="2500.50")).json()["id"]
+    c = create(client, env, payment(env, amount="5000.00")).json()["id"]
+    url = f"{env['o']}/operations"
+
+    def ids(**params):
+        resp = client.get(url, headers=env["h"], params=params)
+        assert resp.status_code == 200, resp.text
+        return sorted(o["id"] for o in resp.json()["items"])
+
+    assert ids(amount_op="eq", amount="2500.50") == [b]
+    assert ids(amount_op="gt", amount="1000") == [b, c]
+    assert ids(amount_op="lt", amount="2500.50") == [a]
+    assert ids(amount_op="between", amount="1000", amount_to="2500.50") == [a, b]
+    assert ids(amount_op="between", amount="5000", amount_to="1000") == [a, b, c]  # границы наоборот
+    assert ids(amount_op="between", amount_to="2000") == [a]  # только «до»
+    assert ids(amount_op="eq") == [a, b, c]  # без суммы — фильтр не действует
+    assert ids(amount_op="gt", amount="1000", status="draft") == [b, c]
+    facets = client.get(f"{url}/facets", headers=env["h"], params={"amount_op": "gt", "amount": "3000"}).json()
+    assert facets["status"] == ["draft"]
+    assert client.get(url, headers=env["h"], params={"amount_op": "gt", "amount": "abc"}).status_code == 422
+
+
 def test_list_facets(client, env):
     """Значения фильтров — только те, что есть у отобранных операций; свой фильтр не сужает себя (раздел 25)."""
     create(client, env, payment(env), post=True)

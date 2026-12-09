@@ -188,6 +188,8 @@ table.recon tfoot td { text-align: left; color: var(--muted); border-bottom: 0; 
 .link-like:hover { text-decoration: underline; }
 .check-inline { color: var(--text); }
 .filters input[type="checkbox"] { min-width: 0; margin: 0; }
+.filters .amount-filter { display: inline-flex; gap: 4px; align-items: center; }
+.filters input.amount-input { min-width: 0; width: 110px; text-align: right; }
 .push-right { margin-left: auto; }
 .inline-select.wide-select { min-width: 460px; max-width: 100%; }
 
