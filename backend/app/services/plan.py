@@ -364,15 +364,19 @@ def investment_grid(db: Session, version: BudgetVersion) -> dict:
         amount = sum((p.amount or Decimal(0) for p in op.postings), Decimal("0.00"))
         values.setdefault((op.plan_project_id, op.article_id), {})[month_key(op.op_date.year, op.op_date.month)] = amount
     planned = {p for p, _ in values}
-    projects = db.scalars(select(InvestmentProject).where(
+    projects = list(db.scalars(select(InvestmentProject).where(
         InvestmentProject.organization_id == budget.organization_id,
         (InvestmentProject.is_active & (InvestmentProject.status != "done")) | InvestmentProject.id.in_(planned or {0}),
-    ).order_by(InvestmentProject.name))
+    ).order_by(InvestmentProject.name)))
     articles = plan_articles(db, budget.organization_id, "inv")
     rows = []
     for project in projects:
+        from app.services.investment_projects import project_name
+        title = project_name(projects, project)
+        if any(p.parent_id == project.id for p in projects):
+            title += " / Общие затраты проекта"
         limit = f"{project.limit_amount:,.2f}".replace(",", " ").replace(".", ",")
-        group = f"{project.name} — лимит {limit} ₽, {PROJECT_STATUSES[project.status]}"
+        group = f"{title} — лимит {limit} ₽, {PROJECT_STATUSES[project.status]}"
         for a, _ in articles:
             rows.append({"project_id": project.id, "article_id": a.id, "name": a.display_name, "group": group,
                          "values": values.get((project.id, a.id), {})})

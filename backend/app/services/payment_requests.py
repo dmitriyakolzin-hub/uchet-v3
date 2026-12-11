@@ -80,6 +80,11 @@ def validate(db: Session, req: PaymentRequest, branch: set[int] | None) -> None:
             raise RequestError("Подотчётное лицо указывается только при выдаче из кассы")
     own(Cfo, req.cfo_id, "ЦФО")
     own(Executor, req.executor_id, "ЦФУ")
+    from app.services.investment_projects import selected
+    try:
+        selected(db, org, req.project_id)
+    except ValueError as exc:
+        raise RequestError(str(exc)) from None
     if req.article_id is not None:
         article = db.get(Article, req.article_id)
         direction = "outflow" if req.direction == "out" else "inflow"
@@ -189,6 +194,10 @@ def mark_paid(db: Session, req: PaymentRequest, paid_on: dt.date, operation_id: 
         op = db.get(Operation, operation_id)
         if op is None or op.organization_id != req.organization_id or op.budget_version_id is not None:
             raise RequestError("Операция журнала не найдена")
+        if req.project_id is not None:
+            if op.project_id is not None and op.project_id != req.project_id:
+                raise RequestError("Инвестпроект операции не совпадает с заявкой на оплату")
+            op.project_id = req.project_id
     req.status, req.paid_on, req.operation_id, req.confirmed_by_statement = "paid", paid_on, operation_id, confirmed
 
 

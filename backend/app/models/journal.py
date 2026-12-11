@@ -80,6 +80,9 @@ class Operation(Base):
     number: Mapped[int] = mapped_column(Integer)
     op_date: Mapped[date] = mapped_column(Date)
     article_id: Mapped[int | None] = mapped_column(ForeignKey("articles.id", ondelete="RESTRICT"))
+    project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("investment_projects.id", ondelete="RESTRICT"), index=True
+    )
     description: Mapped[str] = mapped_column(Text, default="", server_default="")
     status: Mapped[str] = mapped_column(String(20), default="draft", server_default="draft")
     # Ввод начальных остатков (проводки против счёта 00, дата — дата остатков организации)

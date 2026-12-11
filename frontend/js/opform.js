@@ -1,5 +1,6 @@
 // Форма операции журнала: шапка, проводки, аналитика по выбранным счетам, шаблон статьи.
 import { api } from "./api.js";
+import { projectFields, wireProjectFields } from "./investprojects.js";
 import { openCfoSplit } from "./cfosplit.js";
 import { comboSelect } from "./combobox.js";
 import { operationNotes } from "./notes.js";
@@ -77,6 +78,15 @@ export function openOperation({ ref, org, op, perms, onChanged, opening = false,
   );
   const description = el("textarea", { name: "description", rows: 2 });
   description.value = op?.description ?? "";
+  const projectBox = el("div", { class: "op-head" }, ...projectFields(ref.projects).map((field) =>
+    el("label", {}, field.label, select(field.options, "", { name: field.name }))));
+  const projectControls = wireProjectFields(projectBox, ref.projects, op?.project_id ?? preset?.project_id);
+  const toggleProject = () => {
+    const article = ref.leafArticles.find((a) => String(a.id) === articleSelect.value);
+    projectBox.hidden = article?.cash_flow_activity !== "investing" && !projectControls.value();
+  };
+  articleSelect.addEventListener("change", toggleProject);
+  toggleProject();
 
   // выплата по ведомости (docs/TZ.md, раздел 21): проводки Дт 70 по сотрудникам — Кт 51, при проведении сверяются
   let payoutSheet = op?.payout_sheet_id ? { id: op.payout_sheet_id, number: op.payout_sheet_number } : null;
@@ -374,6 +384,7 @@ export function openOperation({ ref, org, op, perms, onChanged, opening = false,
       legal_entity_id: Number(entitySelect.value) || null,
       op_date: dateInput.value,
       article_id: Number(articleSelect.value) || null,
+      project_id: projectControls.value(),
       is_opening: isOpening,
       description: description.value.trim(),
       payout_sheet_id: payoutSheet?.id ?? null,
@@ -589,6 +600,7 @@ export function openOperation({ ref, org, op, perms, onChanged, opening = false,
       el("label", { class: "grow" }, "Статья", articleSelect),
     ),
     el("label", { class: "block" }, "Описание", description),
+    projectBox,
     postingsBox,
     sheetBox,
     editable ? el("div", { class: "row-actions" },

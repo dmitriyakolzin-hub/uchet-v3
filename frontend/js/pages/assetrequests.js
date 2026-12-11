@@ -5,6 +5,7 @@ import { api } from "../api.js";
 import { date as ruDate, money, parseNumber, sumMoney } from "../format.js";
 import { openManualStatus } from "../manualstatus.js";
 import { el, instruction, openForm, toast } from "../ui.js";
+import { projectFields, projectValue, wireProjectFields } from "../investprojects.js";
 import { loadReferences } from "./journal.js";
 
 // «to_act» — ждут моего решения, «over» — сверх бюджета (рассматриваются отдельно)
@@ -162,17 +163,18 @@ export function assetRequestsTab(box, ctx) {
   const loadBudgetOptions = () => api.get(`/api/organizations/${ctx.org().id}/asset-requests/budget-options`);
   const costFields = (opts) => [
     { name: "cost_kind", label: "Вид затрат", type: "select", options: COST_KINDS },
-    { name: "project_id", label: "Инвестпроект", type: "select", options: options(opts.projects, (p) => p.name) },
+    ...projectFields(opts.projects),
     { name: "budget_article_id", label: "Статья", type: "select", options: [["", "— не указано —"]] },
   ];
   function wireCost(form, opts, value) {
+    const projectControls = wireProjectFields(form, opts.projects, null, () => form.elements.cost_kind.value === "invest");
     const nodes = (name) => {
       const input = form.elements[name];
       return [form.querySelector(`label[for="${input.id}"]`), input].filter(Boolean);
     };
     const toggle = () => {
       const kind = form.elements.cost_kind.value;
-      nodes("project_id").forEach((n) => { n.hidden = kind !== "invest"; });
+      projectControls.refresh();
       nodes("budget_article_id").forEach((n) => { n.hidden = !kind; });
       const list = kind === "invest" ? options(opts.invest_articles, (a) => a.name, "— любая статья вложений —")
         : options(opts.opex_articles, (a) => a.name, "— выберите статью расходов —");
@@ -184,7 +186,7 @@ export function assetRequestsTab(box, ctx) {
     form.elements.cost_kind.addEventListener("change", () => { form.elements.budget_article_id.value = ""; toggle(); });
     toggle();
   }
-  const costBody = (v) => ({ cost_kind: v.cost_kind || null, project_id: v.cost_kind === "invest" ? idOrNull(v.project_id) : null,
+  const costBody = (v) => ({ cost_kind: v.cost_kind || null, project_id: v.cost_kind === "invest" ? projectValue(v) : null,
     budget_article_id: idOrNull(v.budget_article_id) });
 
   async function setCost(r) {

@@ -16,7 +16,7 @@ import datetime as dt
 from sqlalchemy import Select, and_, case, func, literal, or_, select, union_all
 from sqlalchemy.sql import Subquery
 
-from app.models import Account, Cfo, Operation, Posting
+from app.models import Account, Cfo, Contract, FixedAsset, Operation, Posting
 from app.models.journal import ANALYTIC_COLUMNS, analytic_column
 
 
@@ -30,6 +30,15 @@ def _side(side: str, account_col, corr_col):
         Operation.status.label("status"),
         Operation.is_opening.label("is_opening"),
         Operation.budget_version_id.label("budget_version_id"),
+        func.coalesce(
+            Operation.project_id,
+            select(FixedAsset.project_id).where(
+                FixedAsset.id == func.coalesce(Posting.dt_fixed_asset_id, Posting.ct_fixed_asset_id)
+            ).correlate(Posting).scalar_subquery(),
+            select(Contract.project_id).where(
+                Contract.id == func.coalesce(Posting.dt_contract_id, Posting.ct_contract_id)
+            ).correlate(Posting).scalar_subquery(),
+        ).label("investment_project_id"),
         account_col.label("account_id"),
         corr_col.label("corr_account_id"),
         literal(side).label("side"),
@@ -91,6 +100,7 @@ def select_lines(
     budget_version_ids: list[int] | None = None,
     executor_ids: list[int] | None = None,
     analytics_in: dict[str, list[int]] | None = None,
+    investment_project_ids: list[int] | None = None,
 ) -> Select:
     """Строки проводок по условиям. Счёт (account_id или любой из account_ids) отбирается
     вместе со всеми своими субсчетами. Аналитика со значением None — «не указана».
@@ -105,6 +115,8 @@ def select_lines(
     """
     lines = ledger_lines()
     query = select(lines).where(lines.c.organization_id == organization_id, lines.c.status.in_(statuses))
+    if investment_project_ids is not None:
+        query = query.where(lines.c.investment_project_id.in_(investment_project_ids))
     if date_from is not None:
         query = query.where(lines.c.op_date >= date_from)
     if date_to is not None:

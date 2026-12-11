@@ -92,6 +92,9 @@ class PaymentRequest(Base):
     # оплата имущества по решению ФД (docs/TZ.md, раздел 28, «Детали 19.2»)
     asset_request_id: Mapped[int | None] = mapped_column(ForeignKey("asset_requests.id", ondelete="SET NULL"),
                                                          index=True)
+    project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("investment_projects.id", ondelete="RESTRICT"), index=True
+    )
     # операцию оплаты создала сама заявка (Дт 71 — Кт 50): при отмене оплаты она удаляется
     operation_created: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 

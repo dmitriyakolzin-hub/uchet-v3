@@ -104,6 +104,13 @@ def save_draft(db: Session, op: Operation, body: OperationIn, user: User) -> Non
             raise JournalError("Статья не найдена в этой организации")
         if article_tree.is_group(db, article.id):
             raise JournalError(f"«{article.name}» — группа статей, выберите подстатью")
+    if "project_id" in body.model_fields_set:
+        from app.services.investment_projects import selected
+        try:
+            selected(db, op.organization_id, body.project_id)
+        except ValueError as exc:
+            raise JournalError(str(exc)) from None
+        op.project_id = body.project_id
 
     rub_id = base_currency_id(db)
     op.legal_entity_id = body.legal_entity_id

@@ -537,6 +537,9 @@ Lag = Annotated[int, Field(ge=0, le=24)]
 
 class ProjectCreate(BaseModel):
     name: Name
+    parent_id: int | None = None
+    funding_source: Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)] = ""
+    funding_party: Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)] = ""
     cfo_id: int
     executor_id: int | None = None
     start_on: dt.date | None = None
@@ -548,6 +551,9 @@ class ProjectCreate(BaseModel):
 
 class ProjectUpdate(BaseModel):
     name: Name | None = None
+    parent_id: int | None = None
+    funding_source: Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)] | None = None
+    funding_party: Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)] | None = None
     cfo_id: int | None = None
     executor_id: int | None = None
     start_on: dt.date | None = None
@@ -562,6 +568,9 @@ class ProjectOut(_Out):
     id: int
     organization_id: int
     name: str
+    parent_id: int | None
+    funding_source: str
+    funding_party: str
     cfo_id: int
     executor_id: int | None
     start_on: dt.date | None

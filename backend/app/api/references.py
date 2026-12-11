@@ -242,6 +242,9 @@ def _check_executor(db, executor: Executor, _creating: bool) -> None:
 
 
 def _check_project(db, project: InvestmentProject, creating: bool) -> None:
+    from app.services import investment_projects
+
+    investment_projects.check(db, project, creating)
     if project.start_on and project.finish_on and project.finish_on < project.start_on:
         raise ValueError("Дата окончания раньше даты начала")
     if not creating:
@@ -347,8 +350,8 @@ for resource in (
         create_schema=s.ProjectCreate, update_schema=s.ProjectUpdate, out_schema=s.ProjectOut,
         conflict_message="Такой инвестпроект уже есть",
         order_by=lambda m: [m.name],
-        refs={"cfo_id": Ref(Cfo, "ЦФО"), "executor_id": Ref(Executor, "ЦФУ")},
-        nullable_fields={"executor_id", "start_on", "finish_on"}, check=_check_project,
+        refs={"cfo_id": Ref(Cfo, "ЦФО"), "executor_id": Ref(Executor, "ЦФУ"), "parent_id": PROJECT},
+        nullable_fields={"executor_id", "start_on", "finish_on", "parent_id"}, check=_check_project,
     ),
     OrgResource(
         path="fixed-assets", model=FixedAsset, title="Основное средство",
