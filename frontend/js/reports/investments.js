@@ -54,6 +54,8 @@ export function investmentsReport({ box, ctx }) {
       col("limit", "Бюджет на весь срок"), col("plan", "План за период"),
       col("fact", "Вложено за период", true), col("fact_total", "Вложено с начала", true),
       col("requested", "В резерве под заявки", true),
+      { title: "В лизинге, ед.", field: "leasing_quantity", hozAlign: "right", minWidth: 100, headerSort: false,
+        formatter: (c) => Number(c.getValue()) || "" },
       col("leasing_amount", "В лизинге: стоимость с удорожанием", true),
       col("paid", "Оплачено за период", true), col("available", "Доступно с учётом заявок"),
       editButton((row) => editProject(projects.find((p) => p.id === row.project_id)), (row) => canProjects() && Boolean(row.project_id)),
@@ -62,8 +64,8 @@ export function investmentsReport({ box, ctx }) {
   table.on("cellClick", (_e, cell) => {
     const row = cell.getRow().getData();
     if (!row.project_id || !Number(cell.getValue())) return;
-    if (["requested", "leasing_amount"].includes(cell.getField())) {
-      act(() => showRequests(row, cell.getField() === "leasing_amount"));
+    if (["requested", "leasing_amount", "leasing_quantity"].includes(cell.getField())) {
+      act(() => showRequests(row, cell.getField() !== "requested"));
       return;
     }
     const d = DRILL[cell.getField()];
@@ -203,6 +205,7 @@ export function investmentsReport({ box, ctx }) {
     const titles = [...new Set(Object.values(data.plan_versions).map((v) => data.version_titles[v]))];
     hint.textContent = "Итоги проекта включают его подпроекты. Доступно = бюджет − вложено с начала − резерв под заявки. "
       + "Оплаты учитываются отдельно. Лизинг — стоимость с удорожанием по договорам, входит в резерв, повторно не прибавляется. "
+      + "До оформления лизинга в резерве остаётся оценка из заявки, стоимость договора ещё не показана. "
       + (titles.length ? "План: " + titles.join("; ") + "." : "Утверждённого плана на этот период нет.");
     const byId = new Map(data.rows.map((r) => [r.project_id, { key: String(r.project_id), ...r }]));
     const roots = [];

@@ -193,6 +193,13 @@ def test_received_leasing_stays_visible_and_reserved(client, inv, db):  # noqa: 
         assert Decimal(row["leasing_quantity"]) == 2
         assert row["fact_total"] == "0.00"
     assert rows[sub["id"]]["available"] == "60000.00"
+    # Решение о лизинге без договора: количество видно, но оценка не становится стоимостью договора.
+    request_record(db, e, sub["id"], number=2, quantity=1, purchase_kind="leasing",
+                   lease_payment=None, lease_months=None, contract_id=None)
+    row = next(r for r in report(client, e)["rows"] if r["project_id"] == sub["id"])
+    assert row["leasing_amount"] == "240000.00"
+    assert Decimal(row["leasing_quantity"]) == 3
+    assert row["requested"] == "290000.00"
 
 
 def test_parent_limit_is_checked_for_subproject_request(client, inv, db):  # noqa: F811
@@ -227,9 +234,10 @@ def test_migration_restores_project_for_existing_asset_payment(client, inv, db):
     sub = child(client, e)
     req = request_record(db, e, sub["id"])
     op = operation(client, e, None, "1000", paid=True)
-    payment = PaymentRequest(organization_id=e["org"].id, number=1, created_by=req.created_by,
+    payment = PaymentRequest(organization_id=e["org"].id, number=1, created_by=req.created_by, direction="out",
                              legal_entity_id=e["le"].id, pay_date=dt.date(2027, 1, 15),
-                             amount=Decimal(1000), asset_request_id=req.id, operation_id=op["id"], status="paid")
+                             amount=Decimal(1000), asset_request_id=req.id, operation_id=op["id"], status="paid",
+                             paid_on=dt.date(2027, 1, 15), source="asset")
     db.add(payment)
     db.commit()
     payment_id, project_id = payment.id, sub["id"]

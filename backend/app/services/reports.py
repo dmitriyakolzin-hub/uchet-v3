@@ -1155,7 +1155,6 @@ def investments(db: Session, f: ReportFilter, version_id: int | None = None) -> 
 
     # Резерв до постановки на учёт, включая полностью принятые, но ещё не учтённые покупки.
     from app.models.asset import AssetRequest
-    from app.services.asset_route import amount
     from app.services.investment_projects import RESERVING_STATUSES, reserved
 
     requested: dict[int, Decimal] = {}
@@ -1166,7 +1165,8 @@ def investments(db: Session, f: ReportFilter, version_id: int | None = None) -> 
                                                     AssetRequest.status.in_(RESERVING_STATUSES))):
         requested[r.project_id] = requested.get(r.project_id, ZERO) + reserved(db, r)
         if r.purchase_kind == "leasing" and r.status != "pending":
-            leased[r.project_id] = leased.get(r.project_id, ZERO) + (amount(r) or ZERO)
+            lease_cost = r.lease_payment * r.lease_months if r.lease_payment is not None and r.lease_months else ZERO
+            leased[r.project_id] = leased.get(r.project_id, ZERO) + lease_cost
             leased_qty[r.project_id] = leased_qty.get(r.project_id, ZERO) + r.quantity
 
     own = {}
