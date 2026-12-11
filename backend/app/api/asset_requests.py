@@ -97,6 +97,7 @@ class CostIn(BaseModel):
 class OptionOut(BaseModel):
     id: int
     name: str
+    parent_id: int | None = None
 
 
 class BudgetOptionsOut(BaseModel):
@@ -208,6 +209,7 @@ class RequestOut(BaseModel):
     budget_used: Decimal | None
     budget_fact: Decimal | None = None
     budget_limit_left: Decimal | None = None
+    reserved_amount: Decimal = Decimal("0.00")
     budget_remaining: Decimal | None
     budget_excess: Decimal | None  # насколько сверх бюджета
     can_mark: bool = False  # финансовый директор меняет отметку о бюджете
@@ -386,7 +388,10 @@ def _out(db: Session, requests: list[AssetRequest], scope: Scope) -> list[Reques
     contracts = _names(db, Contract, ids("contract_id"), lambda c: c.name or f"№ {c.number}")
     employees = _names(db, Employee, ids("employee_id"), lambda e: e.full_name)
     executors = _names(db, Executor, ids("executor_id"), lambda e: e.name)
-    projects = _names(db, InvestmentProject, ids("project_id"), lambda p: p.name)
+    from app.services.investment_projects import RESERVING_STATUSES, project_name, reserved
+    project_rows = list(db.scalars(select(InvestmentProject).where(
+        InvestmentProject.organization_id == requests[0].organization_id)))
+    projects = {p.id: project_name(project_rows, p) for p in project_rows}
     articles = article_labels(db, requests[0].organization_id)
     cfo_names = dict(db.execute(select(Cfo.id, Cfo.name).where(Cfo.organization_id == requests[0].organization_id)).all())
     users = _names(db, User, ids("created_by") + ids("decided_by"), lambda u: u.full_name or u.login)
@@ -411,6 +416,7 @@ def _out(db: Session, requests: list[AssetRequest], scope: Scope) -> list[Reques
                 files=files.get(x.id, [])))
     rows = []
     for r in requests:
+        reservation = reserved(db, r) if r.cost_kind == "invest" and r.status in RESERVING_STATUSES else Decimal("0.00")
         need = route.amount(r)
         remaining = (r.budget_plan - (r.budget_fact or Decimal("0.00")) - (r.budget_used or Decimal("0.00"))
                      if r.budget_plan is not None else None)
@@ -435,6 +441,7 @@ def _out(db: Session, requests: list[AssetRequest], scope: Scope) -> list[Reques
             budget_mark_title=BUDGET_MARKS.get(r.budget_mark or "", ""), budget_manual=r.budget_manual,
             budget_comment=r.budget_comment, budget_cfo_name=cfo_names.get(r.budget_cfo_id, ""),
             budget_plan=r.budget_plan, budget_used=r.budget_used, budget_remaining=remaining, budget_excess=excess,
+            reserved_amount=reservation,
             can_mark=r.status == "pending" and Perm.SUPERVISE in scope.perms,
             can_delivery=r.status in ("approved", "ordered", "shipped") and scope.can_delivery(r),
             lease_pending=leasing.pending(r),
@@ -487,10 +494,18 @@ def _run(db: Session, action):
 @router.get("/organizations/{organization_id}/asset-requests", response_model=list[RequestOut])
 def list_requests(organization_id: int, user: CurrentUser, db: DbSession,
                   status_: Annotated[str | None, Query(alias="status")] = None, mine: bool = False,
-                  budget: Literal["within", "over"] | None = None, to_act: bool = False):
+                  budget: Literal["within", "over"] | None = None, to_act: bool = False,
+                  project_id: int | None = None):
     """budget=over — заявки сверх бюджета (рассматриваются отдельно); to_act — ждут действия пользователя."""
     scope = Scope(db, user, organization_id)
     query = select(AssetRequest).where(AssetRequest.organization_id == organization_id)
+    if project_id is not None:
+        from app.services.investment_projects import branch_ids, selected
+        try:
+            selected(db, organization_id, project_id)
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+        query = query.where(AssetRequest.project_id.in_(branch_ids(db, project_id)))
     if status_:
         query = query.where(AssetRequest.status.in_(status_.split(",")))
     if mine:
@@ -681,7 +696,7 @@ def budget_options(organization_id: int, user: CurrentUser, db: DbSession):
                                                           InvestmentProject.status != "done")
                           .order_by(InvestmentProject.name))
     return BudgetOptionsOut(
-        projects=[OptionOut(id=p.id, name=p.name) for p in projects],
+        projects=[OptionOut(id=p.id, name=p.name, parent_id=p.parent_id) for p in projects],
         invest_articles=[OptionOut(id=a.id, name=a.display_name)
                          for a, _ in plan_service.plan_articles(db, organization_id, "inv")],
         opex_articles=[OptionOut(id=a.id, name=a.display_name)

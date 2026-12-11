@@ -67,6 +67,7 @@ class RequestIn(BaseModel):
     contract_id: int | None = None
     employee_id: int | None = None  # подотчётное лицо (выдача из кассы)
     article_id: int | None = None
+    project_id: int | None = None
     cfo_id: int | None = None
     executor_id: int | None = None
     amount: Amount
@@ -87,6 +88,7 @@ class RejectIn(BaseModel):
 
 class PayIn(BaseModel):
     paid_on: dt.date
+    project_id: int | None = None
     operation_number: int | None = None  # № операции журнала, которой оплачено (необязательно)
     # выдача под отчёт: без № операции заявка сама создаёт и проводит Дт 71 — Кт 50
 
@@ -124,6 +126,7 @@ class RequestOut(BaseModel):
     employee_id: int | None = None
     employee_name: str = ""
     article_id: int | None
+    project_id: int | None = None
     article_name: str
     cfo_id: int | None
     cfo_name: str
@@ -221,7 +224,7 @@ def _out(db: Session, requests: list[PaymentRequest], scoped: bool, user: User |
             counterparty_id=r.counterparty_id, counterparty_name=counterparties.get(r.counterparty_id, ""),
             contract_id=r.contract_id, contract_name=contracts.get(r.contract_id, ""),
             employee_id=r.employee_id, employee_name=employees.get(r.employee_id, ""),
-            article_id=r.article_id, article_name=articles.get(r.article_id, ""),
+            article_id=r.article_id, project_id=r.project_id, article_name=articles.get(r.article_id, ""),
             cfo_id=r.cfo_id, cfo_name=cfos.get(r.cfo_id, ""),
             executor_id=r.executor_id, executor_name=executors.get(r.executor_id, ""),
             amount=r.amount, description=r.description, status=r.status, reject_reason=r.reject_reason,
@@ -429,7 +432,7 @@ def request_events(request_id: int, user: CurrentUser, db: DbSession):
 
 EDIT_TITLES = {"direction": "вид", "pay_date": "дата оплаты", "legal_entity_id": "юрлицо", "bank_account_id": "счёт",
                "cash_cfo_id": "касса", "counterparty_id": "контрагент", "contract_id": "договор",
-               "employee_id": "подотчётное лицо", "article_id": "статья",
+               "employee_id": "подотчётное лицо", "article_id": "статья", "project_id": "инвестпроект",
                "cfo_id": "ЦФО", "executor_id": "ЦФУ", "amount": "сумма", "description": "назначение"}
 
 
@@ -601,6 +604,16 @@ def change_amount(request_id: int, body: AmountIn, user: CurrentUser, db: DbSess
 def pay_request(request_id: int, body: PayIn, user: CurrentUser, db: DbSession):
     """Отметить оплату вручную (касса, другой банк); по желанию — операция журнала."""
     req, branch = _request(db, user, request_id, Perm.POST)
+    if "project_id" in body.model_fields_set:
+        if req.asset_request_id is not None and body.project_id != req.project_id:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                                detail="Инвестпроект оплаты имущества меняется в исходной заявке")
+        req.project_id = body.project_id
+        try:
+            service.validate(db, req, branch)
+        except RequestError as exc:
+            db.rollback()
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     operation_id = None
     if body.operation_number is not None:
         operation_id = db.scalar(select(Operation.id).where(

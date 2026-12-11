@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.core.money import round_money
 from app.core.permissions import Perm, Role
-from app.models import Account, Article, Cfo, FixedAsset, InvestmentProject, Membership, Operation, Posting, User
+from app.models import Account, Article, Cfo, InvestmentProject, Membership, Operation, Posting, User
 from app.models.asset import BUDGET_MARKS, AssetRequest
 from app.services import reports
 from app.services.articles import is_group, system_article
@@ -134,15 +134,19 @@ def _month(req: AssetRequest) -> tuple[dt.date, dt.date, str]:
 
 
 def _other_requests(db: Session, req: AssetRequest, **where) -> Decimal:
+    from app.services.investment_projects import RESERVING_STATUSES, reserved
+
     start, end, _ = _month(req) if where.pop("month", True) else (None, None, None)
     query = select(AssetRequest).where(AssetRequest.organization_id == req.organization_id, AssetRequest.id != req.id,
-                                       AssetRequest.status.in_(OPEN_REQUESTS), AssetRequest.cost_kind == req.cost_kind)
+                                       AssetRequest.status.in_(RESERVING_STATUSES if req.cost_kind == "invest" else OPEN_REQUESTS),
+                                       AssetRequest.cost_kind == req.cost_kind)
     if start is not None:
         query = query.where(AssetRequest.needed_on.between(start, end))
     for key, value in where.items():
         column = getattr(AssetRequest, key)
         query = query.where(column.in_(value) if isinstance(value, set) else column == value)
-    return sum((amount(r) or ZERO for r in db.scalars(query)), ZERO)
+    return sum((reserved(db, r) if req.cost_kind == "invest" else amount(r) or ZERO
+                for r in db.scalars(query)), ZERO)
 
 
 def _invest_budget(db: Session, req: AssetRequest, need: Decimal) -> Budget:
@@ -163,18 +167,27 @@ def _invest_budget(db: Session, req: AssetRequest, need: Decimal) -> Budget:
         plan = Decimal(total) + ZERO if count else None
     f = reports.ReportFilter(organization_id=req.organization_id, date_from=start, date_to=end)
     account = db.scalar(select(Account.id).where(Account.code == "08"))
-    assets = list(db.scalars(select(FixedAsset.id).where(FixedAsset.project_id == project.id)))
 
-    def invested(date_from):
+    def invested(date_from, ids):
         lines = f.lines(date_from=date_from, date_to=end, account_ids=[account], side="debit",
-                        analytics_in={"fixed_asset": assets}).subquery()
+                        investment_project_ids=list(ids)).subquery()
         return Decimal(db.scalar(select(func.coalesce(func.sum(lines.c.amount_rub), 0)))) + ZERO
 
-    fact = invested(start) if assets else ZERO
+    fact = invested(start, [project.id])
     limit_left = None
     if project.limit_amount and project.limit_amount > 0:
-        total_fact = invested(None) if assets else ZERO
-        limit_left = project.limit_amount - total_fact - _other_requests(db, req, month=False, project_id=project.id)
+        from app.services.investment_projects import branch_ids
+        ids = branch_ids(db, project.id)
+        total_fact = invested(None, ids)
+        limit_left = project.limit_amount - total_fact - _other_requests(db, req, month=False, project_id=ids)
+    if project.parent_id:
+        from app.services.investment_projects import branch_ids
+        parent = db.get(InvestmentProject, project.parent_id)
+        if parent.limit_amount > 0:
+            ids = branch_ids(db, parent.id)
+            parent_left = parent.limit_amount - invested(None, ids) - _other_requests(
+                db, req, month=False, project_id=ids)
+            limit_left = parent_left if limit_left is None else min(limit_left, parent_left)
     used = _other_requests(db, req, project_id=project.id)
     return Budget(cfo_id=project.cfo_id, plan=plan, used=used, amount=need, fact=fact, limit_left=limit_left)
 
@@ -369,6 +382,12 @@ def set_cost(db: Session, req: AssetRequest, cost_kind: str, project_id: int | N
         raise RouteError("Вид затрат меняется у заявки на согласовании или в закупке")
     req.cost_kind, req.project_id, req.budget_article_id = cost_kind, project_id, budget_article_id
     check_cost(db, req)
+    from app.models import PaymentRequest
+    for payment in db.scalars(select(PaymentRequest).where(PaymentRequest.asset_request_id == req.id)):
+        target = req.project_id if cost_kind == "invest" else None
+        if payment.status == "paid" and payment.project_id != target:
+            raise RouteError("По заявке уже есть оплата — её инвестпроект менять нельзя")
+        payment.project_id = target
     if req.needed_on is None:
         raise RouteError("Укажите, когда нужно — заявку правит автор или финансовый директор")
     b = recompute(db, req)

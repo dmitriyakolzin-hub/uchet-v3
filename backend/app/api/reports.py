@@ -220,11 +220,15 @@ def get_lines(
         months = [c.key for c in reports.month_columns(f.date_from, f.date_to)[:-1]]
         f = replace(f, plan_versions=tuple((m, plan_version_id) for m in months))
     analytics_in = None
+    investment_ids = None
     if project_id is not None:  # факт инвестпроекта: его ОС (вложения) или договоры (оплаты)
         project = db.get(InvestmentProject, project_id)
         if project is None or project.organization_id != f.organization_id:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Инвестпроект не найден")
-        analytics_in = reports.project_analytics(db, project_id, project_part)
+        from app.services.investment_projects import branch_ids as investment_branch
+        investment_ids = list(investment_branch(db, project_id))
+        if project_part == "paid":
+            account_id = None
     for kind, article_id in _analytics_param(a_tree or []).items():  # группа статей — вся её ветка
         article = db.get(Article, article_id) if kind in ("cash_flow_item", "pl_item") and article_id else None
         if article is None or article.organization_id != f.organization_id:
@@ -236,7 +240,9 @@ def get_lines(
         analytics_in = {**(analytics_in or {}), "pl_item": ids or [0]}
     result = reports.drill(db, f, period, account_ids=account_id, side=side, analytics=_analytics_param(a or []),
                            exclude_corr_account_ids=exclude_corr_account_id, opening=opening,
-                           analytics_in=analytics_in, intragroup=intragroup, limit=limit)
+                           analytics_in=analytics_in, intragroup=intragroup, limit=limit,
+                           investment_project_ids=investment_ids,
+                           investment_paid=project_id is not None and project_part == "paid")
     return DrillOut(rows=result.rows, count=result.count, limit=limit, debit=result.debit, credit=result.credit)
 
 
@@ -693,7 +699,8 @@ def get_investments(f: Filter, user: CurrentUser, db: DbSession, version_id: int
 
 INVESTMENT_XLSX = [("limit", "Лимит"), ("plan", "План за период"), ("fact", "Вложено за период"),
                    ("fact_total", "Вложено с начала"), ("requested", "В заявках на имущество"),
-                   ("paid", "Оплачено за период"), ("left", "Остаток лимита")]
+                   ("paid", "Оплачено за период"), ("left", "Остаток до заявок"), ("available", "Доступно"),
+                   ("leasing_amount", "Лизинг: стоимость с удорожанием"), ("leasing_quantity", "Лизинг: количество")]
 
 
 @router.get("/investments.xlsx")
@@ -701,9 +708,13 @@ def get_investments_xlsx(f: Filter, user: CurrentUser, db: DbSession, version_id
     data = _investments(db, user, f, version_id)
     content = xlsx.build(
         "Инвестиции: план и факт по проектам", _subtitle(db, f),
-        [xlsx.XlsxColumn("Инвестпроект", 40)] + [xlsx.XlsxColumn(t, 16, True) for _, t in INVESTMENT_XLSX],
-        [(0, [r["name"]] + [r[k] for k, _ in INVESTMENT_XLSX]) for r in data.rows],
-        ["Итого"] + [data.total[k] for k, _ in INVESTMENT_XLSX],
+        [xlsx.XlsxColumn("Инвестпроект / подпроект", 40), xlsx.XlsxColumn("Источник инвестиций", 30),
+         xlsx.XlsxColumn("Инвестор / банк", 30), xlsx.XlsxColumn("Откуда оплачено", 30)]
+        + [xlsx.XlsxColumn(t, 16, k != "leasing_quantity") for k, t in INVESTMENT_XLSX],
+        [(1 if r["parent_id"] else 0, [r["name"], r["funding_source"], r["funding_party"], r["payment_sources"]]
+          + [r[k] for k, _ in INVESTMENT_XLSX])
+         for r in data.rows],
+        ["Итого", "", "", ""] + [data.total[k] for k, _ in INVESTMENT_XLSX],
     )
     return _xlsx(content, f"investments_{f.date_from:%Y-%m-%d}_{f.date_to:%Y-%m-%d}.xlsx")
 

@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.payroll_rates import HOLIDAYS
-from app.models import Contract, ContractPayment, DebtSchedule, PaymentRequest, User
+from app.models import AssetRequest, Contract, ContractPayment, DebtSchedule, PaymentRequest, User
 from app.services import approval, payment_requests as service
 
 HORIZON_MONTHS = 3  # текущий и два следующих
@@ -148,6 +148,13 @@ def ensure(db: Session, organization_id: int, today: dt.date | None = None) -> i
                           description=(f"{title} за {MONTHS_GENITIVE[month.month - 1]} {month.year}"
                                        + (f": {current.description}" if current.description else "")),
                           periodic_id=current.id)
+            project_ids = set(db.scalars(select(AssetRequest.project_id).where(
+                AssetRequest.periodic_id == current.id, AssetRequest.cost_kind == "invest",
+                AssetRequest.project_id.is_not(None),
+                AssetRequest.status.not_in(("cancelled", "rejected")),
+            )))
+            fields["project_id"] = next(iter(project_ids)) if len(project_ids) == 1 \
+                else (contract.project_id if contract else None)
             author = db.get(User, current.created_by)
             if req is None:
                 req = PaymentRequest(organization_id=organization_id, number=service.next_number(db, organization_id),

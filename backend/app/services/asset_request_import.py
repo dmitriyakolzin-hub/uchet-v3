@@ -35,6 +35,7 @@ from app.services.excel_import import (
     executor_lookup,
 )
 from app.services.assets import MAX_COUNT
+from app.services.investment_projects import project_name
 
 COLUMNS = [
     Column("Наименование", "name", True, 36, hint="Что нужно (обязательно)"),
@@ -119,7 +120,9 @@ class _Refs:
 
     def project(self, value) -> int:
         text = _text(value).lower()
-        found = [p for p in self.projects if p.name.strip().lower() == text]
+        found = [p for p in self.projects if project_name(self.projects, p).strip().lower() == text]
+        if not found:
+            found = [p for p in self.projects if p.name.strip().lower() == text]
         if len(found) != 1:
             raise RowProblem(f"Инвестпроект «{_text(value)}» " + (
                 "не найден среди действующих" if not found else "— несколько с таким названием"))
@@ -213,7 +216,7 @@ def template(db: Session, organization_id: int) -> bytes:
         "executor": sorted(f"{e.code} {e.name}" if e.code else
                            (f"{ex_names.get(e.parent_id, '')} / {e.name}" if e.parent_id else e.name) for e in executors),
         "cost_kind": ["инвестиции", "расход"],
-        "project": sorted(p.name for p in refs.projects),
+        "project": sorted(project_name(refs.projects, p) for p in refs.projects),
         "article": [a.display_name for a in refs.invest] + [a.display_name for a in refs.opex],
     }
     titles = {"category": "Категории", "cfo": "ЦФО", "entity": "Юрлица", "executor": "ЦФУ (кто закупает)",

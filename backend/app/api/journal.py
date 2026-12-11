@@ -69,7 +69,7 @@ def operation_out(op: Operation) -> OperationOut:
     return OperationOut(
         id=op.id, organization_id=op.organization_id, legal_entity_id=op.legal_entity_id,
         number=op.number, op_date=op.op_date, is_opening=op.is_opening,
-        article_id=op.article_id, description=op.description,
+        article_id=op.article_id, project_id=op.project_id, description=op.description,
         status=op.status, total_rub=sum((p.amount_rub or Decimal(0) for p in op.postings), Decimal(0)),
         postings=postings, payout_sheet_id=op.payout_sheet_id,
         payout_sheet_number=object_session(op).get(PayoutSheet, op.payout_sheet_id).number if op.payout_sheet_id else None,

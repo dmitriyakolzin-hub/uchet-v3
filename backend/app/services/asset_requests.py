@@ -145,6 +145,7 @@ def create_payments(db: Session, req: AssetRequest, user: User) -> None:
         counterparty_id=req.counterparty_id, contract_id=req.contract_id, article_id=article_id, cfo_id=req.cfo_id,
         amount=total(req), status="approved", source="asset", initiator="finance", route=["fd"], step=1,
         approved_by=user.id, approved_at=dt.datetime.now(dt.UTC), created_by=user.id, asset_request_id=req.id,
+        project_id=req.project_id if req.cost_kind == "invest" else None,
         description=(f"{PURCHASE_KINDS[req.purchase_kind]}: {title} × {req.quantity} "
                      f"(заявка на имущество № {req.number})")[:2000])
     db.add(pay)

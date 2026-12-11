@@ -99,11 +99,17 @@ class InvestmentProject(OrgScoped, Base):
     __table_args__ = (
         CheckConstraint("status IN ('planned', 'active', 'done')", name="status"),
         CheckConstraint("limit_amount >= 0", name="limit_amount"),
+        CheckConstraint("parent_id IS NULL OR parent_id <> id", name="not_self_parent"),
         CheckConstraint("payment_lag_months BETWEEN 0 AND 24", name="payment_lag"),
         CheckConstraint("finish_on IS NULL OR start_on IS NULL OR finish_on >= start_on", name="dates"),
     )
 
     name: Mapped[str] = mapped_column(String(255))
+    parent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("investment_projects.id", ondelete="RESTRICT"), index=True
+    )
+    funding_source: Mapped[str] = mapped_column(String(255), default="", server_default="")
+    funding_party: Mapped[str] = mapped_column(String(255), default="", server_default="")
     cfo_id: Mapped[int] = mapped_column(ForeignKey("cfos.id", ondelete="RESTRICT"))
     executor_id: Mapped[int | None] = mapped_column(ForeignKey("executors.id", ondelete="RESTRICT"))
     start_on: Mapped[date | None] = mapped_column(Date)

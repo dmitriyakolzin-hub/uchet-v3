@@ -43,6 +43,7 @@ class OperationIn(BaseModel):
     op_date: dt.date
     is_opening: bool = False  # ввод начальных остатков; задаётся при создании и не меняется
     article_id: int | None = None
+    project_id: int | None = None
     description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] = ""
     postings: list[PostingIn] = Field(default_factory=list, max_length=100)
     payout_sheet_id: int | None = None  # выплата по ведомости; не передано — не меняется
@@ -70,6 +71,7 @@ class OperationOut(BaseModel):
     op_date: dt.date
     is_opening: bool
     article_id: int | None
+    project_id: int | None = None
     description: str
     status: Literal["draft", "posted", "cancelled"]
     total_rub: Decimal

@@ -235,7 +235,8 @@ def drill(db: Session, f: ReportFilter, period: str, *, account_ids: list[int] |
           side: str | None = None, analytics: dict[str, int | None] | None = None,
           exclude_corr_account_ids: list[int] | None = None, opening: bool | None = None,
           analytics_in: dict[str, list[int]] | None = None, intragroup: bool = False,
-          limit: int = DRILL_LIMIT) -> DrillResult:
+          limit: int = DRILL_LIMIT, investment_project_ids: list[int] | None = None,
+          investment_paid: bool = False) -> DrillResult:
     """period: opening — до начала периода, turnover — за период, closing — по конец периода."""
     bounds = {
         "opening": (None, f.date_from - dt.timedelta(days=1)),
@@ -244,7 +245,9 @@ def drill(db: Session, f: ReportFilter, period: str, *, account_ids: list[int] |
     }[period]
     query = f.lines(date_from=bounds[0], date_to=bounds[1], account_ids=account_ids or None, side=side,
                     analytics=analytics, exclude_corr_account_ids=exclude_corr_account_ids,
-                    opening=opening, analytics_in=analytics_in)
+                    opening=opening, analytics_in=analytics_in, investment_project_ids=investment_project_ids)
+    if investment_paid:
+        query = paid_investment_lines(db, query)
     if intragroup:  # строка «Исключение продаж внутри группы»
         query = query.where(query.selected_columns.posting_id.in_(intragroup_postings(f.organization_id)))
     lines = query.subquery()
@@ -1092,7 +1095,23 @@ def stock(db: Session, f: ReportFilter, account_id: int | None = None,
 
 # --- Инвестиции: план/факт по инвестпроектам ---
 
-INVESTMENT_FIELDS = ("limit", "plan", "fact", "fact_total", "requested", "paid", "left")
+INVESTMENT_FIELDS = ("limit", "plan", "fact", "fact_total", "requested", "paid", "left", "available",
+                     "leasing_amount", "leasing_quantity")
+
+
+def paid_investment_lines(db: Session, query):
+    """Оплата — дебет немонетарной стороны против денег: 60, 76, прямые вложения и т.д."""
+    c = query.selected_columns
+    money = subtree(money_account_ids(db))
+    return query.where(c.corr_account_id.in_(money), c.account_id.not_in(money))
+
+
+def investment_lines(db: Session, f: ReportFilter, project_ids, part, date_from, date_to):
+    account = db.scalar(select(Account.id).where(Account.code == "08"))
+    query = f.lines(date_from=date_from, date_to=date_to, side="debit",
+                    account_ids=[account] if part == "fact" else None,
+                    investment_project_ids=list(project_ids))
+    return paid_investment_lines(db, query) if part == "paid" else query
 
 
 def project_analytics(db: Session, project_id: int, part: str) -> dict[str, list[int]]:
@@ -1130,35 +1149,72 @@ def investments(db: Session, f: ReportFilter, version_id: int | None = None) -> 
                 .where(Operation.plan_kind == "inv", cond).group_by(Operation.plan_project_id)):
             plan[project_id] = Decimal(total)
 
-    accounts = {a.code: a.id for a in db.scalars(select(Account).where(Account.code.in_(("08", "60"))))}
-
     def turnover(project_id: int, part: str, date_from: dt.date | None) -> Decimal:
-        account = accounts["60" if part == "paid" else "08"]
-        lines = f.lines(date_from=date_from, date_to=f.date_to, account_ids=[account], side="debit",
-                        analytics_in=project_analytics(db, project_id, part)).subquery()
+        lines = investment_lines(db, f, [project_id], part, date_from, f.date_to).subquery()
         return Decimal(db.scalar(select(func.coalesce(func.sum(lines.c.amount_rub), 0)))) + ZERO
 
-    # в заявках на имущество (21.3): поданные и в закупке, ещё не принятые — обязательства, которые станут вложениями
+    # Резерв до постановки на учёт, включая полностью принятые, но ещё не учтённые покупки.
     from app.models.asset import AssetRequest
-    from app.services.asset_route import OPEN_REQUESTS, amount
+    from app.services.investment_projects import RESERVING_STATUSES, reserved
 
     requested: dict[int, Decimal] = {}
+    leased: dict[int, Decimal] = {}
+    leased_qty: dict[int, Decimal] = {}
     for r in db.scalars(select(AssetRequest).where(AssetRequest.organization_id == f.organization_id,
                                                    AssetRequest.cost_kind == "invest",
-                                                   AssetRequest.status.in_(OPEN_REQUESTS))):
-        requested[r.project_id] = requested.get(r.project_id, ZERO) + (amount(r) or ZERO)
+                                                    AssetRequest.status.in_(RESERVING_STATUSES))):
+        requested[r.project_id] = requested.get(r.project_id, ZERO) + reserved(db, r)
+        if r.purchase_kind == "leasing" and r.status != "pending":
+            lease_cost = r.lease_payment * r.lease_months if r.lease_payment is not None and r.lease_months else ZERO
+            leased[r.project_id] = leased.get(r.project_id, ZERO) + lease_cost
+            leased_qty[r.project_id] = leased_qty.get(r.project_id, ZERO) + r.quantity
 
+    own = {}
+    payment_sources = {}
+    bank_names = {b.id: b.name for b in db.scalars(select(BankAccount).where(
+        BankAccount.organization_id == f.organization_id))}
+    cfo_names = {c.id: c.name for c in db.scalars(select(Cfo).where(Cfo.organization_id == f.organization_id))}
+    for p in projects:
+        paid_lines = investment_lines(db, f, [p.id], "paid", f.date_from, f.date_to).subquery()
+        sources = db.execute(select(Posting.ct_bank_account_id, Posting.ct_cfo_id, Account.code)
+                             .join(paid_lines, paid_lines.c.posting_id == Posting.id)
+                             .join(Account, Account.id == Posting.credit_account_id).distinct())
+        payment_sources[p.id] = {
+            bank_names[bank] if bank in bank_names else "Касса: " + cfo_names[cfo]
+            for bank, cfo, code in sources
+            if bank in bank_names or (code.startswith("50") and cfo in cfo_names)
+        }
+        fact_total = turnover(p.id, "fact", None)
+        own[p.id] = {"limit": p.limit_amount + ZERO, "plan": plan.get(p.id, ZERO) + ZERO,
+                     "fact": turnover(p.id, "fact", f.date_from), "fact_total": fact_total,
+                     "requested": requested.get(p.id, ZERO), "paid": turnover(p.id, "paid", f.date_from),
+                     "leasing_amount": leased.get(p.id, ZERO), "leasing_quantity": leased_qty.get(p.id, ZERO)}
+    by_id = {p.id: p for p in projects}
     rows, total = [], {k: ZERO for k in INVESTMENT_FIELDS}
     for p in projects:
-        fact_total = turnover(p.id, "fact", None)
-        values = {"limit": p.limit_amount + ZERO, "plan": plan.get(p.id, ZERO) + ZERO,
-                  "fact": turnover(p.id, "fact", f.date_from), "fact_total": fact_total,
-                  "requested": requested.get(p.id, ZERO),
-                  "paid": turnover(p.id, "paid", f.date_from), "left": p.limit_amount - fact_total}
-        if not p.is_active and not any(v for k, v in values.items() if k != "limit"):
+        children = [c.id for c in projects if c.parent_id == p.id]
+        values = dict(own[p.id])
+        for child_id in children:
+            for key in ("plan", "fact", "fact_total", "requested", "paid", "leasing_amount", "leasing_quantity"):
+                values[key] += own[child_id][key]
+        if children and not p.limit_amount:
+            values["limit"] = sum((own[i]["limit"] for i in children), ZERO)
+        values["left"] = values["limit"] - values["fact_total"]
+        values["available"] = values["left"] - values["requested"]
+        if not p.is_active and not any(v for k, v in values.items() if k not in ("limit", "left", "available")):
             continue
-        rows.append({"project_id": p.id, "name": p.name, "cfo_id": p.cfo_id, "status": p.status, **values})
-        for k in INVESTMENT_FIELDS:
-            total[k] += values[k]
+        parent = by_id.get(p.parent_id)
+        funding_parent = parent or (db.get(InvestmentProject, p.parent_id) if p.parent_id else None)
+        sources = set(payment_sources[p.id])
+        for child_id in children:
+            sources.update(payment_sources[child_id])
+        rows.append({"project_id": p.id, "parent_id": p.parent_id, "name": p.name,
+                     "funding_source": p.funding_source or (funding_parent.funding_source if funding_parent else ""),
+                     "funding_party": p.funding_party or (funding_parent.funding_party if funding_parent else ""),
+                     "payment_sources": "; ".join(sorted(sources)),
+                     "cfo_id": p.cfo_id, "status": p.status, **values})
+        if parent is None:
+            for k in INVESTMENT_FIELDS:
+                total[k] += values[k]
     return InvestmentResult(plan_versions=versions, rows=rows, total=total)
 

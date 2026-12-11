@@ -4,6 +4,7 @@ import { date, fromKopecks, money, monthBounds, parseNumber, toKopecks } from ".
 import { openManualStatus } from "../manualstatus.js";
 import { openOperation } from "../opform.js";
 import { el, instruction, openForm, toast } from "../ui.js";
+import { projectFields, projectValue, wireProjectFields } from "../investprojects.js";
 import { loadReferences } from "./journal.js";
 
 const ORG_KEY = "uchet3_org";
@@ -308,22 +309,28 @@ export async function renderCalendar(view) {
 
   function pay(r, after = load) {
     const advance = Boolean(r.employee_id && r.cash_cfo_id);
-    openForm({
+    const dialog = openForm({
       title: `Оплата заявки № ${r.number}`,
       fields: [
         { name: "paid_on", label: "Дата оплаты", type: "date", required: true },
+        ...projectFields(ref.projects),
         { name: "operation_number", label: "№ операции журнала", type: "number",
           hint: advance
             ? `Оставьте пустым — выдача под отчёт проведётся сама: Дт 71 (${r.employee_name}) — Кт 50 (касса)`
             : "Необязательно: операция, которой проведена оплата (касса, другой банк)" },
       ],
-      values: { paid_on: r.pay_date },
+      values: { paid_on: r.pay_date, project_id: String(r.project_id ?? "") },
       submitText: "Отметить оплату",
       onSubmit: async (v) => {
-        await api.post(`/api/payment-requests/${r.id}/pay`, { paid_on: v.paid_on, operation_number: idOrNull(v.operation_number) });
+        await api.post(`/api/payment-requests/${r.id}/pay`, { paid_on: v.paid_on, operation_number: idOrNull(v.operation_number),
+          ...(r.source === "asset" ? {} : { project_id: projectValue(v) }) });
         await after();
       },
     });
+    wireProjectFields(dialog.querySelector("form"), ref.projects, r.project_id);
+    if (r.source === "asset") {
+      dialog.querySelectorAll('[name="project_id"], [name="subproject_id"]').forEach((n) => { n.disabled = true; });
+    }
   }
 
   // откуда платим: расчётный счёт юрлица или касса (ЦФО с кассой); руководитель ЦФО счёт не выбирает
@@ -383,6 +390,7 @@ export async function renderCalendar(view) {
         { name: "counterparty_id", label: "Контрагент", type: "select", options: options(ref.counterparties, (c) => c.name) },
         { name: "contract_id", label: "Договор", type: "select", options: contractOptions(String(r?.counterparty_id ?? ""), entityId) },
         { name: "article_id", label: "Статья ДДС", type: "select", options: options(articles, (a) => ref.articleLabel.get(a.id)) },
+        ...projectFields(ref.projects),
         { name: "cfo_id", label: "ЦФО", type: "select", options: options(cfos, (c) => ref.cfoLabel.get(c.id)),
           required: Boolean(org.restricted) },
         { name: "executor_id", label: "ЦФУ", type: "select", required: Boolean(org.executor_scope),
@@ -396,6 +404,7 @@ export async function renderCalendar(view) {
         source: r ? sourceValue(r) : cashRequest ? (sourceOptions(entityId).find(([v]) => v.startsWith("cash:"))?.[0] ?? "") : "",
         counterparty_id: String(r?.counterparty_id ?? ""), contract_id: String(r?.contract_id ?? ""),
         employee_id: String(r?.employee_id ?? ""), article_id: String(r?.article_id ?? ""), cfo_id: String(r?.cfo_id ?? (org.cfo_scope ?? "")),
+        project_id: String(r?.project_id ?? ""),
         executor_id: String(r?.executor_id ?? (org.executor_scope?.[0] ?? "")), amount: r ? money(r.amount) : "",
         description: r?.description ?? "",
       },
@@ -405,7 +414,8 @@ export async function renderCalendar(view) {
           direction, pay_date: v.pay_date, legal_entity_id: Number(v.legal_entity_id), ...sourceBody(v.source),
           counterparty_id: idOrNull(v.counterparty_id), contract_id: idOrNull(v.contract_id), article_id: idOrNull(v.article_id),
           employee_id: direction === "out" && v.source.startsWith("cash:") ? idOrNull(v.employee_id) : null,
-          cfo_id: idOrNull(v.cfo_id), executor_id: idOrNull(v.executor_id), amount: parseNumber(v.amount), description: v.description,
+          cfo_id: idOrNull(v.cfo_id), executor_id: idOrNull(v.executor_id), project_id: projectValue(v),
+          amount: parseNumber(v.amount), description: v.description,
         };
         if (r) await api.put(`/api/payment-requests/${r.id}`, body);
         else await api.post(`/api/organizations/${org.id}/payment-requests`, body);
@@ -414,6 +424,10 @@ export async function renderCalendar(view) {
     });
     const form = dialog.querySelector("form");
     const { legal_entity_id: entity, source, counterparty_id: cp, contract_id: contract, employee_id: person } = form.elements;
+    const investment = wireProjectFields(form, ref.projects, r?.project_id, () =>
+      ref.leafArticles.find((a) => String(a.id) === form.elements.article_id.value)?.cash_flow_activity === "investing"
+      || Boolean(form.elements.project_id.value));
+    form.elements.article_id.addEventListener("change", investment.refresh);
     // подотчётное лицо — только при выдаче из кассы
     const personNodes = [form.querySelector(`label[for="${person.id}"]`), person,
       person.nextElementSibling?.tagName === "SMALL" ? person.nextElementSibling : null].filter(Boolean);

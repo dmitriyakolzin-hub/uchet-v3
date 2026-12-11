@@ -25,7 +25,7 @@ function moneyOrEmpty(cell) {
   return v === null || v === undefined || v === "" || Number(v) === 0 ? "" : money(v);
 }
 
-export async function openPlanGrid(view, { org, budget, version, onBack }) {
+export async function openPlanGrid(view, { org, budget, version, onBack, initialKind = "pl", backTitle = "← К бюджетам" }) {
   const [cfos, executors, articleList] = await Promise.all([
     api.get(`/api/organizations/${org.id}/cfos`), api.get(`/api/organizations/${org.id}/executors`),
     api.get(`/api/organizations/${org.id}/articles`).catch(() => [])]);
@@ -43,7 +43,7 @@ export async function openPlanGrid(view, { org, budget, version, onBack }) {
   const inBranch = (c) => !org.cfo_scope || c.path.split(".").includes(String(org.cfo_scope));
   const choices = cfos.filter((c) => c.is_active && inBranch(c)).sort((a, b) => label(a).localeCompare(label(b)));
 
-  let kind = "pl";
+  let kind = initialKind;
   let cfoId = choices[0]?.id ?? null;
   let data = null;
   // у ЦФО с подчинёнными по умолчанию — свод по ветке (просмотр), ввод — в «Свой план»
@@ -78,7 +78,7 @@ export async function openPlanGrid(view, { org, budget, version, onBack }) {
   view.replaceChildren(
     el("div", { class: "page-head" },
       el("h1", {}, `${budget.title} — ${version.name}`),
-      el("button", { type: "button", class: "secondary", onclick: onBack }, "← К бюджетам")),
+      el("button", { type: "button", class: "secondary", onclick: onBack }, backTitle)),
     kindTabs,
     el("div", { class: "filters" }, cfoLabel, executorLabel, modeTabs,
       downloadButton,
