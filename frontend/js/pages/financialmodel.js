@@ -11,6 +11,7 @@ const read = (key, fallback) => { try { return JSON.parse(localStorage.getItem(k
 const label = (row) => `${row.code ?? ""} ${row.title}`.trim();
 const formatted = (row, value) => row.value_format === "percent"
   ? `${(Number(value) * 100).toLocaleString("ru-RU", { maximumFractionDigits: 2 })} %` : money(value);
+const costPercent = (value) => value === null ? "не определена" : `${(Number(value) * 100).toLocaleString("ru-RU", {maximumFractionDigits: 2})} %`;
 
 export async function renderFinancialModel(view, { me }) {
   const orgs = await api.get("/api/organizations");
@@ -26,6 +27,7 @@ export async function renderFinancialModel(view, { me }) {
   let part = "scenario";
   let adjustments = [];
   let overrides = [];
+  let costLinks = null;
   let serial = 0;
   let table = null;
   let timer;
@@ -45,6 +47,13 @@ export async function renderFinancialModel(view, { me }) {
   const cards = el("div", { class: "fm-cards" });
   const tableBox = el("div", { class: "fm-table" });
   const rules = el("div", { class: "fm-rules" });
+  const costRules = el("div", { class: "fm-rules" });
+  const costHint = el("p", { class: "muted" });
+  const costArticle = el("select", { "aria-label": "Зависимый расход" });
+  const linkCost = el("button", { type: "button", onclick: () => {
+    const id = Number(costArticle.value);
+    if (!busy && id && !(costLinks ?? []).includes(id)) { costLinks = [...(costLinks ?? []), id]; schedule(); }
+  } }, "Связать с выручкой");
   const article = el("select", { "aria-label": "Статья для изменения" });
   const percent = el("input", { type: "text", inputmode: "decimal", value: "10", "aria-label": "Изменение, %" });
   const month = el("select", { "aria-label": "Месяц изменения" }, el("option", { value: "" }, "Весь год"),
@@ -62,6 +71,7 @@ export async function renderFinancialModel(view, { me }) {
   const detail = instruction(
     el("p", {}, "Модель повторяет строки, знаки, формулы, проценты и накопительные показатели формы «Управленческий». База — проекция выбранного факта на год модели."),
     el("p", {}, "Меняйте статьи на процент или нажмите сумму конечной статьи в месяце, чтобы задать её вручную. Процент группы распространяется на все её подстатьи. Изменения группы и подстатьи перемножаются; ручная сумма применяется последней."),
+    el("p", {}, "Фудкост 2.1 связан с выручкой по умолчанию: каждый месяц сохраняется доля расхода из базы. Можно связать и другие расходы. Отдельный процент изменения расхода применяется дополнительно — например, −5 % снижает его долю на 5 %, а не на 5 процентных пунктов. Ручная месячная сумма имеет приоритет над связью."),
     el("p", {}, "Средний месяц делит сумму базы на все выбранные месяцы, включая нулевые. Для одноимённых месяцев при отсутствии месяца используется последний месяц с операциями — это отмечается в предупреждениях."),
     el("p", {}, "Накопительные показатели используют начальный остаток и предыдущие фактические обороты по правилам управленческой формы. Изменение — разница сценария и базы, а не оценка выгодности."),
     el("p", {}, "Сценарии сохраняются только в этом браузере для текущего пользователя и организации. Сохраняются параметры: при открытии база заново рассчитывается по текущему факту. Журнал и утверждённые бюджеты не изменяются."));
@@ -79,6 +89,9 @@ export async function renderFinancialModel(view, { me }) {
       el("small", { class: "muted" }, "Сценарии сохранены в этом браузере")),
     el("details", { class: "instruction" }, el("summary", {}, "Фактическая база и разрезы"), filters.box),
     detail, status, warnings, cards,
+    el("section", { class: "fm-assumptions", "aria-label": "Связь расходов с выручкой" },
+      el("h2", {}, "Связь расходов с выручкой"), costHint,
+      el("div", { class: "fm-rule-form" }, costArticle, linkCost), costRules),
     el("section", { class: "fm-assumptions", "aria-label": "Предположения сценария" },
       el("h2", {}, "Предположения"),
       el("div", { class: "fm-rule-form" }, article, percent, el("span", {}, "%"), month, add, recalc), rules),
@@ -101,6 +114,7 @@ export async function renderFinancialModel(view, { me }) {
     tableBox.setAttribute("aria-busy", String(value));
     add.disabled = value || !data?.rows.length;
     save.disabled = value || !data;
+    linkCost.disabled = value || !data?.rows.some((r) => r.cost_linkable);
   }
   function schedule() {
     serial++; // Любое изменение делает уже отправленный ответ устаревшим.
@@ -127,20 +141,22 @@ export async function renderFinancialModel(view, { me }) {
     status.textContent = "Рассчитываем модель…";
     try {
       const result = await api.post(`/api/organizations/${org.id}/reports/financial-model?${filters.params()}`, {
-        year: Number(year.value), method: method.value, adjustments, overrides,
+        year: Number(year.value), method: method.value, adjustments, overrides, cost_links: costLinks,
       });
       if (requestId !== serial || !view.isConnected) return;
       data = result;
+      costLinks = [...data.cost_links];
       const errors = data.rows.filter((r) => r.error);
       const notes = [...data.warnings, ...errors.map((r) => `${label(r)}: ${r.error}`)];
       if (!data.rows.length) notes.push("В организации не загружена форма управленческого отчёта. Сначала настройте её в разделе «Отчёты». ");
       warnings.replaceChildren(...(notes.length ? [el("details", { open: true },
         el("summary", {}, `Проверьте базу и формулы (${notes.length})`), el("ul", {}, ...notes.map((n) => el("li", {}, n))))] : []));
-      status.textContent = `${data.year} · база: ${data.source_title} · ${data.source_months.length} мес. · изменения: ${adjustments.length}, ручные суммы: ${overrides.length}.`;
+      status.textContent = `${data.year} · база: ${data.source_title} · ${data.source_months.length} мес. · изменения: ${adjustments.length}, ручные суммы: ${overrides.length}, связи расходов: ${costLinks.length}.`;
       const current = article.value;
       const unique = new Map(data.rows.filter((r) => r.kind === "article" && r.article_id).map((r) => [r.article_id, r]));
       article.replaceChildren(...[...unique.values()].map((r) => el("option", { value: r.article_id }, label(r))));
       if ([...article.options].some((o) => o.value === current)) article.value = current;
+      renderCostLinks();
       renderRules();
       renderCards(errors.length > 0);
       renderTable();
@@ -171,6 +187,19 @@ export async function renderFinancialModel(view, { me }) {
       el("span", {}, `${label(data.rows.find((row) => row.id === r.row_id) ?? { title: `Строка ${r.row_id}` })} · ${MONTHS[r.month - 1]} · ${money(r.amount)} ₽ вручную`),
       el("button", { type: "button", class: "secondary", onclick: () => { overrides.splice(i, 1); schedule(); } }, "Убрать"))));
     if (!adjustments.length && !overrides.length) rules.append(el("p", { class: "muted" }, "Пока без изменений: сценарий равен базе. Например, увеличьте выручку на 10 % или ФОТ на 5 %."));
+  }
+  function renderCostLinks() {
+    costHint.textContent = `База связи: ${data.revenue_title || "выручка не найдена"}. Фудкост 2.1 включён по умолчанию. Выбранные расходы меняются пропорционально выручке каждого месяца; ручная сумма заменяет этот расчёт.`;
+    const current = costArticle.value;
+    const options = new Map(data.rows.filter((r) => r.cost_linkable).map((r) => [r.article_id, r]));
+    costArticle.replaceChildren(...[...options.values()].map((r) => el("option", { value: r.article_id }, label(r))));
+    if ([...costArticle.options].some((o) => o.value === current)) costArticle.value = current;
+    costRules.replaceChildren(...data.cost_summary.map((r) => el("div", { class: "fm-rule" },
+      el("span", {}, `${r.title} · доля за год: база ${costPercent(r.base_share)} → сценарий ${costPercent(r.scenario_share)}`),
+      el("button", { type: "button", class: "secondary", onclick: () => {
+        costLinks = (costLinks ?? []).filter((id) => id !== r.article_id); schedule();
+      } }, "Отключить связь"))));
+    if (!costLinks.length) costRules.append(el("p", {class: "muted"}, "Связей нет. Расходы рассчитываются независимо от выручки; выберите статью для связи."));
   }
   function addRule() {
     const value = parseNumber(percent.value);
@@ -229,7 +258,7 @@ export async function renderFinancialModel(view, { me }) {
     });
   }
   function reset() {
-    adjustments = []; overrides = []; name.value = "Базовый сценарий"; saved.value = ""; schedule();
+    adjustments = []; overrides = []; costLinks = null; name.value = "Базовый сценарий"; saved.value = ""; schedule();
   }
   function saveRecipe(asCopy = false) {
     if (busy || !data) return;
@@ -237,7 +266,7 @@ export async function renderFinancialModel(view, { me }) {
     const items = recipes();
     const id = (!asCopy && saved.value) || crypto.randomUUID();
     const recipe = { id, name: name.value.trim(), year: Number(year.value), method: method.value,
-      filters: Object.fromEntries(filters.params()), adjustments, overrides };
+      filters: Object.fromEntries(filters.params()), adjustments, overrides, cost_links: costLinks };
     try {
       localStorage.setItem(storageKey(), JSON.stringify([...items.filter((r) => r.id !== id), recipe]));
       fillSaved(id); toast("Сценарий сохранён в этом браузере.");
@@ -248,6 +277,8 @@ export async function renderFinancialModel(view, { me }) {
     if (!recipe) { toast("Выберите сценарий.", "error"); return; }
     name.value = recipe.name; year.value = recipe.year; method.value = recipe.method;
     adjustments = structuredClone(recipe.adjustments ?? []); overrides = structuredClone(recipe.overrides ?? []);
+    costLinks = structuredClone(recipe.cost_links ?? []);
+    if (!Object.hasOwn(recipe, "cost_links")) toast("Старый сценарий открыт без связей расходов. При необходимости включите фудкост в разделе связей.");
     filters.set(recipe.filters ?? {});
     // Эти два параметра не входят в старый метод set() общих фильтров.
     filters.box.querySelector('[aria-label="С черновиками"]').checked = recipe.filters?.drafts === "true";
@@ -266,7 +297,7 @@ export async function renderFinancialModel(view, { me }) {
     try {
       const nextRef = await loadReferences(next.id);
       if (String(next.id) !== orgSelect.value || !view.isConnected) return;
-      org = next; ref = nextRef; filters.setRef(ref, org.cfo_scope); adjustments = []; overrides = [];
+      org = next; ref = nextRef; filters.setRef(ref, org.cfo_scope); adjustments = []; overrides = []; costLinks = null;
       name.value = "Базовый сценарий";
       try { localStorage.setItem("uchet3_org", org.id); } catch { /* без памяти браузера */ }
       fillSaved(); await reload();
