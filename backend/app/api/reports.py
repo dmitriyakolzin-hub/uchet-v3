@@ -3,11 +3,11 @@
 
 import datetime as dt
 from dataclasses import replace
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -31,7 +31,7 @@ from app.models import (
 from app.models.journal import ANALYTIC_COLUMNS, OPERATION_STATUSES
 from app.services import report_xlsx as xlsx
 from app.core.money import round_money
-from app.services import management_report, method_plan, report_compare, reports
+from app.services import financial_model, management_report, method_plan, report_compare, reports
 from app.services.articles import subtree_ids
 from app.services.excel_import import XLSX_TYPE
 from app.services.reports import ReportFilter
@@ -823,6 +823,69 @@ def _management(db: Session, f: ReportFilter, mode: str, version_id: int | None,
 def get_management(f: Filter, db: DbSession, mode: Literal["fact", "plan", "plan_fact"] = "fact",
                    version_id: int | None = None, compare: CompareMode = None, costs: bool = False):
     return _management(db, f, mode, version_id, compare, costs)
+
+
+class ModelAdjustmentIn(BaseModel):
+    article_id: int
+    percent: Decimal = Field(ge=-100, le=10000, allow_inf_nan=False, max_digits=10, decimal_places=4)
+    month: int | None = Field(default=None, ge=1, le=12)
+
+
+class ModelOverrideIn(BaseModel):
+    row_id: int
+    month: int = Field(ge=1, le=12)
+    amount: Decimal = Field(allow_inf_nan=False, max_digits=18, decimal_places=2)
+
+
+class FinancialModelIn(BaseModel):
+    year: int = Field(ge=2000, le=2100)
+    method: Literal["average", "same_month"] = "average"
+    adjustments: list[ModelAdjustmentIn] = Field(default_factory=list, max_length=1000)
+    overrides: list[ModelOverrideIn] = Field(default_factory=list, max_length=3000)
+
+
+class FinancialModelRowOut(BaseModel):
+    key: str
+    id: int
+    code: str | None
+    title: str
+    kind: str
+    level: int
+    parent: str | None
+    formula: str
+    invert: bool
+    value_format: str
+    cumulative: bool
+    error: str
+    article_id: int | None
+    editable: bool
+    better: int
+    values: dict[str, dict[str, Decimal]]
+
+
+class FinancialModelOut(BaseModel):
+    columns: list[ColumnOut]
+    rows: list[FinancialModelRowOut]
+    year: int
+    source_months: list[str]
+    source_mapping: dict[str, list[str]]
+    warnings: list[str]
+    has_data: bool
+    source_title: str
+
+
+@router.post("/financial-model", response_model=FinancialModelOut)
+def calculate_financial_model(f: Filter, db: DbSession, data: FinancialModelIn):
+    """Только расчёт над доступным пользователю фактом. Не создаёт плановых операций."""
+    try:
+        return financial_model.calculate(db, f, data.year, data.method,
+            [financial_model.Adjustment(**x.model_dump()) for x in data.adjustments],
+            [financial_model.Override(**x.model_dump()) for x in data.overrides])
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    except DecimalException as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            detail="Слишком большая сумма или результат изменений. Уменьшите значения сценария.") from exc
 
 
 @router.get("/management.xlsx")
