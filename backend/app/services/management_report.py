@@ -168,7 +168,7 @@ def _cumulative_start(row: ReportFormRow, f: ReportFilter) -> dt.date:
 
 
 def build(db: Session, f: ReportFilter, plan_pl: ReportFilter | None, plan_cf: ReportFilter | None,
-          cumulate: bool = True) -> tuple[list, list[FormRowResult]]:
+          cumulate: bool = True, *, amounts_override: tuple[dict, dict] | None = None) -> tuple[list, list[FormRowResult]]:
     """Строки формы с фактом (и планом, если заданы фильтры плана) по месяцам.
     cumulate=False — накопительные строки без накопления (для месяцев до начала отчёта)."""
     form = list(db.scalars(select(ReportFormRow).where(ReportFormRow.organization_id == f.organization_id)
@@ -189,7 +189,9 @@ def build(db: Session, f: ReportFilter, plan_pl: ReportFilter | None, plan_cf: R
                     start = f"{_cumulative_start(x.row, f):%Y-%m}"
                     before[x.row.id] = sum((x.fact[c.key] for c in prefix_columns[:-1] if c.key >= start), ZERO)
     zero = lambda: {k: ZERO for k in keys}  # noqa: E731
-    fact_pl, fact_cf = _sums(db, f, columns)
+    # Финансовая модель подставляет только суммы статей. Дерево, знаки,
+    # проценты, накопление и формулы остаются общими с управленческим отчётом.
+    fact_pl, fact_cf = amounts_override if amounts_override is not None else _sums(db, f, columns)
     plan_sums = (_sums(db, plan_pl, columns)[0] if plan_pl else {}, _sums(db, plan_cf, columns)[1] if plan_cf else {})
     articles = {a.id: a for a in db.scalars(select(Article).where(Article.organization_id == f.organization_id))}
     money = reports.money_account_ids(db)
