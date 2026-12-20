@@ -842,6 +842,7 @@ class FinancialModelIn(BaseModel):
     method: Literal["average", "same_month"] = "average"
     adjustments: list[ModelAdjustmentIn] = Field(default_factory=list, max_length=1000)
     overrides: list[ModelOverrideIn] = Field(default_factory=list, max_length=3000)
+    cost_links: list[int] | None = Field(default=None, max_length=1000)
 
 
 class FinancialModelRowOut(BaseModel):
@@ -860,7 +861,15 @@ class FinancialModelRowOut(BaseModel):
     article_id: int | None
     editable: bool
     better: int
+    cost_linkable: bool
     values: dict[str, dict[str, Decimal]]
+
+
+class ModelCostSummaryOut(BaseModel):
+    article_id: int
+    title: str
+    base_share: Decimal | None
+    scenario_share: Decimal | None
 
 
 class FinancialModelOut(BaseModel):
@@ -872,6 +881,9 @@ class FinancialModelOut(BaseModel):
     warnings: list[str]
     has_data: bool
     source_title: str
+    cost_links: list[int]
+    cost_summary: list[ModelCostSummaryOut]
+    revenue_title: str
 
 
 @router.post("/financial-model", response_model=FinancialModelOut)
@@ -880,7 +892,7 @@ def calculate_financial_model(f: Filter, db: DbSession, data: FinancialModelIn):
     try:
         return financial_model.calculate(db, f, data.year, data.method,
             [financial_model.Adjustment(**x.model_dump()) for x in data.adjustments],
-            [financial_model.Override(**x.model_dump()) for x in data.overrides])
+            [financial_model.Override(**x.model_dump()) for x in data.overrides], data.cost_links)
     except ValueError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except DecimalException as exc:

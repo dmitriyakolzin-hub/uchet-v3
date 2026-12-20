@@ -147,3 +147,106 @@ def test_cfo_cfu_legal_entity_and_user_scope(client, model, db, make_user, heade
     assert calculate(client, model, headers=model["other"]).status_code == 404
     assert calculate(client, model, legal_entity_id=999999).status_code == 404
     assert calculate(client, model, executor_id=999999).status_code == 404
+
+
+@pytest.fixture
+def food(client, model):
+    sale = {"counterparty": model["cp"]["id"], "contract": model["contract"]["id"]}
+    analytic = {"cfo": model["office"]["id"], "executor": model["executor"]["id"]}
+    post(client, model, money_line(model, "26", "60.01", "230", {**analytic, "pl_item": model["arts"]["2.1."]}, sale))
+    model.update(sale=sale, analytic=analytic)
+    return model
+
+
+def growth(env, percent="10"):
+    return {"adjustments": [{"article_id": env["arts"][code], "percent": percent} for code in ("1.1.", "1.2.")]}
+
+
+def test_foodcost_follows_net_revenue_both_directions(client, food):
+    response = calculate(client, food, growth(food))
+    rows = by_code(response)
+    assert response.json()["cost_links"] == [food["arts"]["2.1."]]
+    assert response.json()["revenue_title"] == "1.0 Выручка со скидками"
+    assert rows["1.0"]["values"]["2027-01"]["scenario"] == "1265.00"
+    assert rows["2.1"]["values"]["2027-01"] == {"base": "230.00", "scenario": "253.00", "dev": "23.00"}
+    assert rows["2.3"]["values"]["2027-01"]["scenario"] == "700.00"  # постоянный расход не связан автоматически
+    assert rows["3.2"]["values"]["2027-01"]["scenario"] == "312.00"
+    summary = response.json()["cost_summary"][0]
+    assert (summary["base_share"], summary["scenario_share"]) == ("0.2000", "0.2000")
+    assert by_code(calculate(client, food, growth(food, "-50")))["2.1"]["values"]["2027-01"]["scenario"] == "115.00"
+    disabled = by_code(calculate(client, food, {**growth(food), "cost_links": []}))
+    assert disabled["2.1"]["values"]["2027-01"]["scenario"] == "230.00"
+
+
+def test_foodcost_uses_manual_sales_and_efficiency_manual_cost_wins(client, food):
+    form = report(client, food)["by_code"]
+    rows = by_code(calculate(client, food, {"adjustments": [{"article_id": food["arts"]["2.1."], "percent": "-5"}],
+        "overrides": [
+            {"row_id": form["1.1"]["id"], "month": 1, "amount": "1315"},
+            {"row_id": form["2.1"]["id"], "month": 2, "amount": "222.22"},
+            {"row_id": form["1.1"]["id"], "month": 3, "amount": "50"},
+        ]}))
+    assert rows["2.1"]["values"]["2027-01"]["scenario"] == "240.35"  # 230 * 1.1 * 0.95
+    assert rows["2.1"]["values"]["2027-02"]["scenario"] == "222.22"
+    assert rows["2.1"]["values"]["2027-03"]["scenario"] == "0.00"  # выручка 0: переменный расход 0
+    assert rows["2.1"]["values"]["2027-04"]["scenario"] == "218.50"
+
+
+def test_linked_group_and_child_scale_direct_amounts_once(client, food):
+    child = client.post(f"{food['o']}/articles", headers=food["h"], json={
+        "name": "Ингредиенты", "code": "2.1.1.", "parent_id": food["arts"]["2.1."], "is_pl": True, "pl_section": "cost"})
+    assert child.status_code == 201, child.text
+    child = child.json()
+    form = report(client, food)["by_code"]
+    added = client.post(f"{food['o']}/report-form-rows", headers=food["h"], json={
+        "article_id": child["id"], "after_id": form["2.1"]["id"]})
+    assert added.status_code == 201, added.text
+    post(client, food, money_line(food, "26", "60.01", "100", {**food["analytic"], "pl_item": child["id"]}, food["sale"]))
+    rows = by_code(calculate(client, food, {**growth(food), "cost_links": [food["arts"]["2.1."], child["id"]]}))
+    assert rows["2.1"]["values"]["2027-01"]["scenario"] == "363.00"  # (230 + 100) * 1.1, не повторно
+    assert rows["2.1.1"]["values"]["2027-01"]["scenario"] == "110.00"
+
+
+def test_cost_link_validation_and_revenue_cycle(client, food):
+    for ids in ([999999], [food["arts"]["1.1."]], [food["arts"]["2.9."]], [food["arts"]["2.1."]] * 2):
+        assert calculate(client, food, {"cost_links": ids}).status_code == 422
+    row = report(client, food)["by_code"]["1.0"]
+    assert client.put(f"/api/report-form-rows/{row['id']}", headers=food["h"], json={"formula": "1.1 - 1.2 - 2.1"}).status_code == 200
+    response = calculate(client, food, {"cost_links": [food["arts"]["2.1."]]})
+    assert response.status_code == 422 and "цикл" in response.json()["detail"]
+    auto = calculate(client, food).json()
+    assert auto["cost_links"] == [] and any("цикл" in w for w in auto["warnings"])
+
+
+def test_zero_base_revenue_warns_without_inventing_foodcost_ratio(client, food):
+    post(client, food, money_line(food, "90.01", "62.01", "1150", {**food["analytic"], "pl_item": food["arts"]["1.1."]}, food["sale"]))
+    row = report(client, food)["by_code"]["1.1"]
+    response = calculate(client, food, {"overrides": [{"row_id": row["id"], "month": 1, "amount": "1315"}]})
+    rows = by_code(response)
+    assert rows["2.1"]["values"]["2027-01"]["scenario"] == "230.00"
+    assert response.json()["cost_summary"][0]["base_share"] is None
+    assert any("положительная базовая" in w for w in response.json()["warnings"])
+
+
+def test_cost_link_uses_selected_cfo_basis(client, food):
+    other = {"cfo": food["shop"]["id"], "executor": food["other_executor"]["id"]}
+    post(client, food,
+         money_line(food, "62.01", "90.01", "1450", food["sale"], {**other, "pl_item": food["arts"]["1.1."]}),
+         money_line(food, "26", "60.01", "580", {**other, "pl_item": food["arts"]["2.1."]}, food["sale"]))
+    own = calculate(client, food, growth(food), headers=food["head"])
+    assert by_code(own)["2.1"]["values"]["2027-01"]["scenario"] == "253.00"
+    assert own.json()["cost_summary"][0]["base_share"] == "0.2000"
+    shop = calculate(client, food, growth(food), cfo_id=food["shop"]["id"])
+    assert by_code(shop)["2.1"]["values"]["2027-01"]["scenario"] == "638.00"
+    assert shop.json()["cost_summary"][0]["base_share"] == "0.4000"
+
+
+def test_cost_link_preserves_seasonal_monthly_shares(client, food):
+    response = client.post(f"{food['o']}/operations?post=true", headers=food["h"], json={
+        "legal_entity_id": food["le"].id, "op_date": "2026-04-10", "postings": [
+            money_line(food, "62.01", "90.01", "1000", food["sale"], {**food["analytic"], "pl_item": food["arts"]["1.1."]}),
+            money_line(food, "26", "60.01", "400", {**food["analytic"], "pl_item": food["arts"]["2.1."]}, food["sale"])]})
+    assert response.status_code == 201, response.text
+    rows = by_code(calculate(client, food, growth(food), date_to="2026-04-30"))
+    assert rows["2.1"]["values"]["2027-03"]["scenario"] == "253.00"  # 20 % мартовской выручки
+    assert rows["2.1"]["values"]["2027-04"]["scenario"] == "440.00"  # 40 % апрельской выручки
