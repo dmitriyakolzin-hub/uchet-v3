@@ -240,6 +240,7 @@ class RequestOut(BaseModel):
     decided_at: dt.datetime | None
     payments: list[PaymentOut] = []
     can_edit: bool = False  # правка и подача (автор или ФД)
+    can_delete: bool = False
     received_quantity: int = 0
     receipts: list["ReceiptOut"] = []
     can_receive: bool = False  # приёмка: оператор АХО, бухгалтер, ФД, инженер, ответственный по заявке
@@ -463,6 +464,8 @@ def _out(db: Session, requests: list[AssetRequest], scope: Scope) -> list[Reques
                                  status_title=PAYMENT_STATUS_TITLES[p.status])
                       for p in service.linked_payments(db, r)] if r.status not in ("draft", "pending", "revision", "rejected") else [],
             can_edit=scope.can_edit(r),
+            can_delete=not receipts.get(r.id) and (scope.user.is_admin or
+                       (r.status in service.EDITABLE and scope.can_edit(r))),
             received_quantity=sum(x.quantity for x in receipts.get(r.id, [])), receipts=receipts.get(r.id, []),
             can_receive=r.status in service.RECEIVABLE and scope.can_receive(r),
         ))
@@ -495,17 +498,33 @@ def _run(db: Session, action):
 def list_requests(organization_id: int, user: CurrentUser, db: DbSession,
                   status_: Annotated[str | None, Query(alias="status")] = None, mine: bool = False,
                   budget: Literal["within", "over"] | None = None, to_act: bool = False,
-                  project_id: int | None = None):
+                  project_id: int | None = None, counterparty_id: int | None = None,
+                  cfo_id: int | None = None, executor_id: int | None = None,
+                  search: Annotated[str, Query(max_length=255)] = ""):
     """budget=over — заявки сверх бюджета (рассматриваются отдельно); to_act — ждут действия пользователя."""
     scope = Scope(db, user, organization_id)
     query = select(AssetRequest).where(AssetRequest.organization_id == organization_id)
+    for model, value, title in ((Counterparty, counterparty_id, "Поставщик"),
+                                (Cfo, cfo_id, "ЦФО"), (Executor, executor_id, "ЦФУ")):
+        if value is not None:
+            item = db.get(model, value)
+            if item is None or item.organization_id != organization_id:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"{title} не найден")
+    if counterparty_id is not None:
+        query = query.where(AssetRequest.counterparty_id == counterparty_id)
+    if cfo_id is not None:
+        query = query.where(AssetRequest.cfo_id.in_(branch_ids(db, cfo_id)))
+    if executor_id is not None:
+        executors = select(Executor.id).where(Executor.organization_id == organization_id,
+                                             (Executor.id == executor_id) | (Executor.parent_id == executor_id))
+        query = query.where(AssetRequest.executor_id.in_(executors))
     if project_id is not None:
-        from app.services.investment_projects import branch_ids, selected
+        from app.services.investment_projects import branch_ids as project_branch_ids, selected
         try:
             selected(db, organization_id, project_id)
         except ValueError as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
-        query = query.where(AssetRequest.project_id.in_(branch_ids(db, project_id)))
+        query = query.where(AssetRequest.project_id.in_(project_branch_ids(db, project_id)))
     if status_:
         query = query.where(AssetRequest.status.in_(status_.split(",")))
     if mine:
@@ -513,6 +532,9 @@ def list_requests(organization_id: int, user: CurrentUser, db: DbSession,
     if budget:
         query = query.where(AssetRequest.budget_mark == budget)
     requests = [r for r in db.scalars(query.order_by(AssetRequest.number.desc())) if scope.visible(r)]
+    if needle := search.strip().casefold():
+        # Поиск буквальной подстроки, включая кириллицу, независимо от locale PostgreSQL.
+        requests = [r for r in requests if needle in r.name.casefold() or needle in r.model_name.casefold()]
     if to_act:
         requests = [r for r in requests if scope.can_act(r)]
     return _out(db, requests, scope)
@@ -641,10 +663,11 @@ def update_request(request_id: int, body: RequestIn, user: CurrentUser, db: DbSe
 @router.delete("/asset-requests/{request_id}", status_code=204)
 def delete_request(request_id: int, user: CurrentUser, db: DbSession) -> Response:
     req, scope = _request(db, user, request_id)
-    if not scope.can_edit(req):
+    if not user.is_admin and not scope.can_edit(req):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Удалить заявку может её автор или финансовый директор")
-    _status(req, *service.EDITABLE)
-    db.delete(req)
+    if not user.is_admin:
+        _status(req, *service.EDITABLE)
+    _run(db, lambda: service.delete_request(db, req, user))
     db.commit()
     return Response(status_code=204)
 

@@ -45,8 +45,9 @@ def test_loan_to_calendar(client, env, db):
     s = schedule_with_lines(client, env)
     # подсказка — ближайшая строка графика
     d = s["calendar_defaults"]
-    assert d["first_date"] == month(0).isoformat() and d["day"] == 20
-    assert d["amounts"] == {"principal": "100000.00", "interest": "10000.00"}
+    nearest = 0 if dt.date.today() <= month(0) else 1
+    assert d["first_date"] == month(nearest).isoformat() and d["day"] == 20
+    assert d["amounts"] == {"principal": "100000.00", "interest": f"{10000 - nearest * 1000}.00"}
 
     url = f"/api/debt-schedules/{s['id']}/calendar"
     body = {"first_date": month(0, 15).isoformat(), "day": 15, "amounts": {"principal": "100000", "interest": "9500"},

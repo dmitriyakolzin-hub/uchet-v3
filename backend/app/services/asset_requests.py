@@ -169,6 +169,24 @@ def remove_payments(db: Session, req: AssetRequest) -> None:
     db.flush()
 
 
+def delete_request(db: Session, req: AssetRequest, user: User) -> None:
+    """Удалить заявку, сохранив фактические оплаты и операции журнала."""
+    if db.scalar(select(AssetReceipt.id).where(AssetReceipt.request_id == req.id).limit(1)) is not None:
+        raise AssetRequestError("По заявке есть приёмки — сначала отмените приёмку имущества")
+    try:
+        leasing.unset_lease(db, req)
+    except leasing.LeasingError as exc:
+        raise AssetRequestError(str(exc)) from None
+    for pay in db.scalars(select(PaymentRequest).where(PaymentRequest.asset_request_id == req.id)):
+        if pay.status == "paid" or pay.sent_at is not None:
+            pay.asset_request_id = None
+            approval.event(db, pay, user, "asset_deleted",
+                           f"Удалена заявка на имущество № {req.number} (ID {req.id}); платёж сохранён")
+        else:
+            db.delete(pay)
+    db.delete(req)
+
+
 DECISION_FIELDS = ("model_name", "counterparty_id", "contract_id", "employee_id", "purchase_kind", "price", "pay_date",
                    "bank_account_id", "article_id", "lease_payment", "lease_months", "legal_entity_id", "expected_on")
 
