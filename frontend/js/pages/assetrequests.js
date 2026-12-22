@@ -15,6 +15,7 @@ const STATUS_FILTER = [["", "Все"], ["to_act", "Ждут моего реше�
 const KINDS = [["prepay", "Предоплата"], ["deferral", "Отсрочка"], ["leasing", "Лизинг"]];
 const COST_KINDS = [["", "— выберите —"], ["invest", "Инвестиционная (капвложение)"], ["opex", "Операционная (расход)"]];
 const OPEN = ["pending", "approved", "ordered", "shipped", "delivered"];
+const EDITABLE = ["draft", "revision", "rejected"];
 const ACTIONS = { created: "создал(а)", edited: "изменил(а)", submitted: "подал(а) на согласование", recalled: "отозвал(а)",
   step_approved: "согласовал(а)", revised: "вернул(а) на доработку", budget: "поставил(а) отметку о бюджете",
   lease: "заполнил(а) лизинг", lease_removed: "снял(а) сведения о лизинге", cost: "указал(а) вид затрат",
@@ -29,10 +30,38 @@ const options = (items, label, empty = "— не указано —") => [["", e
 export function assetRequestsTab(box, ctx) {
   let filter = "";
   let mine = false;
+  let organizationId = null;
+  let loadVersion = 0;
+  let searchTimer;
+  const filters = { search: "", counterparty_id: "", cfo_id: "", executor_id: "" };
+  const filterSelects = new Map();
+  const knownOptions = { counterparty_id: new Map(), cfo_id: new Map(), executor_id: new Map() };
   const can = (perm) => ctx.org().permissions.includes(perm);
   const listBox = el("div");
 
   function render() {
+    const ref = ctx.ref();
+    for (const [key, items, label] of [
+      ["counterparty_id", ref.counterparties, (r) => r.name],
+      ["cfo_id", ref.cfos, (r) => ref.cfoLabel.get(r.id)],
+      ["executor_id", ref.executors, (r) => r.name],
+    ]) for (const item of items ?? []) knownOptions[key].set(String(item.id), label(item));
+    const select = (key, title, empty) => {
+      const node = el("select", { "aria-label": title });
+      filterSelects.set(key, { node, empty });
+      node.addEventListener("change", () => { filters[key] = node.value; load(); });
+      return el("label", { class: "inline" }, `${title} `, node);
+    };
+    const search = el("input", { type: "search", "aria-label": "Наименование заявки",
+      placeholder: "Наименование или модель", value: filters.search, maxLength: 255 });
+    const searchChanged = () => {
+      clearTimeout(searchTimer);
+      filters.search = search.value.trim();
+      load();
+    };
+    search.addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(searchChanged, 250); });
+    search.addEventListener("change", searchChanged);
+    search.addEventListener("keydown", (e) => { if (e.key === "Enter") searchChanged(); });
     const status = el("select", { "aria-label": "Статус заявок" },
       ...STATUS_FILTER.map(([v, t]) => el("option", { value: v, selected: v === filter }, t)));
     status.addEventListener("change", () => { filter = status.value; load(); });
@@ -58,8 +87,32 @@ export function assetRequestsTab(box, ctx) {
         ...(can("asset_request") ? excelButtons() : []),
         el("label", { class: "inline" }, "Статус ", status),
         el("label", { class: "check" }, mineBox, " Мои")),
+      el("div", { class: "filters" },
+        search,
+        select("counterparty_id", "Поставщик", "Все поставщики"),
+        select("cfo_id", "ЦФО", "Все ЦФО"),
+        select("executor_id", "ЦФУ", "Все ЦФУ"),
+        el("button", { type: "button", class: "secondary", onclick: () => {
+          clearTimeout(searchTimer);
+          for (const key of Object.keys(filters)) filters[key] = "";
+          filter = ""; mine = false;
+          render(); load();
+        } }, "Сбросить фильтры")),
       listBox,
     );
+    refreshFilterOptions();
+  }
+
+  function refreshFilterOptions(rows = []) {
+    for (const r of rows) {
+      for (const [key, name] of [["counterparty_id", "counterparty_name"], ["cfo_id", "cfo_name"], ["executor_id", "executor_name"]]) {
+        if (r[key] != null) knownOptions[key].set(String(r[key]), r[name]);
+      }
+    }
+    for (const [key, { node, empty }] of filterSelects) {
+      const items = [["", empty], ...[...knownOptions[key]].sort((a, b) => a[1].localeCompare(b[1], "ru"))];
+      node.replaceChildren(...items.map(([v, t]) => el("option", { value: v, selected: v === filters[key] }, t)));
+    }
   }
 
   /** Загрузка заявок из Excel (docs/TZ.md, «Детали 34.1»): черновики; ошибка в строке — не грузится ничего. */
@@ -101,20 +154,26 @@ export function assetRequestsTab(box, ctx) {
   }
 
   async function load() {
+    const version = ++loadVersion;
+    const orgId = ctx.org().id;
     const p = new URLSearchParams();
     if (filter === "to_act") p.set("to_act", "true");
     else if (filter === "over") p.set("budget", "over");
     else if (filter) p.set("status", filter);
     if (mine) p.set("mine", "true");
+    for (const [key, value] of Object.entries(filters)) if (value) p.set(key, value);
     let rows;
     try {
-      rows = await api.get(`/api/organizations/${ctx.org().id}/asset-requests?${p}`);
+      rows = await api.get(`/api/organizations/${orgId}/asset-requests?${p}`);
     } catch (err) {
+      if (version !== loadVersion || orgId !== ctx.org().id) return;
       listBox.replaceChildren(el("p", { class: "error" }, err.message));
       return;
     }
+    if (version !== loadVersion || orgId !== ctx.org().id) return;
+    refreshFilterOptions(rows);
     if (!rows.length) {
-      listBox.replaceChildren(el("p", { class: "muted" }, "Заявок пока нет."));
+      listBox.replaceChildren(el("p", { class: "muted" }, p.size ? "По выбранным фильтрам заявок нет." : "Заявок пока нет."));
       return;
     }
     listBox.replaceChildren(filter === "over" ? overSummary(rows) : "", el("table", { class: "recon requests asset-requests" },
@@ -226,9 +285,10 @@ export function assetRequestsTab(box, ctx) {
 
   function actions(r) {
     const list = [];
-    const editable = ["draft", "revision", "rejected"].includes(r.status);
+    const editable = EDITABLE.includes(r.status);
     const step = r.route.find((s) => s.state === "current")?.key;
-    if (editable && r.can_edit) list.push(["edit", "Изменить"], ["submit", "Подать на согласование"], ["delete", "Удалить"]);
+    if (editable && r.can_edit) list.push(["edit", "Изменить"], ["submit", "Подать на согласование"]);
+    if (r.can_delete) list.push(["delete", "Удалить"]);
     if (r.status === "pending" && r.can_edit) list.push(["recall", "Отозвать"]);
     if (r.can_act && step === "fd") list.push(["approve", "Принять решение…"]);
     else if (r.can_act) list.push(["step", "Согласовать"]);
@@ -270,7 +330,9 @@ export function assetRequestsTab(box, ctx) {
     if (action === "edit") editRequest(r);
     else if (action === "status") openManualStatus("asset-requests", r, load);
     else if (action === "delete") {
-      if (confirm(`Удалить заявку № ${r.number}?`)) api.delete(`/api/asset-requests/${r.id}`).then(load).catch((err) => toast(err.message, "error"));
+      const message = `Удалить заявку № ${r.number}?`
+        + (EDITABLE.includes(r.status) ? "" : " Неоплаченные заявки на оплату удалятся. Оплаченные и отправленные в банк платежи и операции журнала сохранятся.");
+      if (confirm(message)) api.delete(`/api/asset-requests/${r.id}`).then(load).catch((err) => toast(err.message, "error"));
     } else if (["submit", "recall", "unapprove", "ordered", "shipped"].includes(action)) {
       post(r, ["ordered", "shipped"].includes(action) ? "delivery" : action, ["ordered", "shipped"].includes(action) ? { status: action } : undefined);
     } else if (action === "approve") decide(r);
@@ -616,5 +678,14 @@ export function assetRequestsTab(box, ctx) {
     return el("span", {}, input, el("button", { type: "button", class: "link", onclick: () => input.click() }, "+ акт / фото"));
   }
 
-  return { show: async () => { render(); await load(); } };
+  return { show: async () => {
+    if (organizationId !== ctx.org().id) {
+      clearTimeout(searchTimer);
+      organizationId = ctx.org().id;
+      filter = ""; mine = false;
+      for (const key of Object.keys(filters)) filters[key] = "";
+      for (const items of Object.values(knownOptions)) items.clear();
+    }
+    render(); await load();
+  } };
 }
