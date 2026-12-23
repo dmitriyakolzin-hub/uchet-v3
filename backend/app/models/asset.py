@@ -200,6 +200,19 @@ class AssetRequest(Base):
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), index=True)
     number: Mapped[int] = mapped_column(BigInteger)
     status: Mapped[str] = mapped_column(String(10), default="draft", server_default="draft")
+    workflow_stage: Mapped[str | None] = mapped_column(String(20), index=True)
+    resume_stage: Mapped[str | None] = mapped_column(String(20))
+    procurement_employee_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id", ondelete="RESTRICT"))
+    selected_offer_id: Mapped[int | None] = mapped_column(ForeignKey("asset_request_offers.id", ondelete="SET NULL"))
+    offer_approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    offer_approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    funding_source: Mapped[str] = mapped_column(String(1000), default="", server_default="")
+    financing_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    financing_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    legal_approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    legal_approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    legal_comment: Mapped[str] = mapped_column(String(2000), default="", server_default="")
+    workflow_migrated: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     # что нужно (подаёт инженер, оператор АХО, ФД)
     name: Mapped[str] = mapped_column(String(255))
     quantity: Mapped[int] = mapped_column(BigInteger, default=1, server_default="1")
@@ -249,6 +262,37 @@ class AssetRequest(Base):
     delivered_on: Mapped[date | None] = mapped_column(Date)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AssetRequestOffer(Base):
+    __tablename__ = "asset_request_offers"
+    __table_args__ = (CheckConstraint("unit_price > 0", name="price"),)
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("asset_requests.id", ondelete="CASCADE"), index=True)
+    supplier_name: Mapped[str] = mapped_column(String(255))
+    counterparty_id: Mapped[int | None] = mapped_column(ForeignKey("counterparties.id", ondelete="RESTRICT"))
+    model_name: Mapped[str] = mapped_column(String(255))
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    payment_terms: Mapped[str] = mapped_column(String(2000), default="", server_default="")
+    delivery_terms: Mapped[str] = mapped_column(String(2000), default="", server_default="")
+    comment: Mapped[str] = mapped_column(String(2000), default="", server_default="")
+    rejected: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AssetRequestDocument(Base):
+    __tablename__ = "asset_request_documents"
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("asset_requests.id", ondelete="CASCADE"), index=True)
+    offer_id: Mapped[int | None] = mapped_column(ForeignKey("asset_request_offers.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(10))
+    filename: Mapped[str] = mapped_column(String(255))
+    content_type: Mapped[str] = mapped_column(String(100))
+    data: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    size: Mapped[int] = mapped_column(BigInteger)
+    uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class AssetRequestEvent(Base):

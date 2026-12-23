@@ -1,0 +1,224 @@
+"""Маршрут CEO → подбор → CEO → CFO → юридическая служба → заказ."""
+import datetime as dt
+
+from sqlalchemy import or_, select
+
+from app.core.permissions import Perm, Role
+from app.models import Counterparty, Employee, Executor, Membership, User
+from app.models.asset import AssetRequestOffer
+from app.services import asset_requests as assets, asset_route, leasing
+
+STAGES = {
+    "draft": "Черновик", "ceo_review": "Решение CEO", "waiting": "Ожидание",
+    "selection": "Подбор и мониторинг", "offer_review": "Утверждение варианта CEO",
+    "financing": "Источники финансирования и договоры", "legal_review": "Согласование договора — ЦФУ 2.5",
+    "ordered": "Заказано", "shipped": "Отгружено", "delivered": "Доставлено", "received": "Принято",
+    "trash": "Корзина", "rejected": "Отказ",
+}
+ACTIVE = ("ceo_review", "selection", "offer_review", "financing", "legal_review")
+RAW = {"draft": "draft", "waiting": "revision", "trash": "cancelled", "rejected": "rejected",
+       "ordered": "ordered", "shipped": "shipped", "delivered": "delivered", "received": "received"}
+
+
+class WorkflowError(ValueError):
+    pass
+
+
+def legal_staff(db, user, org_id):
+    if user.is_admin:
+        return True
+    roots = list(db.scalars(select(Executor.id).where(Executor.organization_id == org_id, Executor.is_active,
+        or_(Executor.code.in_(("2.5", "2.5.")), Executor.name.startswith("2.5. ")))))
+    if not roots:
+        return False
+    ids = set(db.scalars(select(Executor.id).where(Executor.organization_id == org_id, Executor.is_active,
+                    or_(Executor.id.in_(roots), Executor.parent_id.in_(roots)))))
+    head = db.scalar(select(Membership.user_id).where(Membership.organization_id == org_id, Membership.user_id == user.id,
+                          Membership.role == Role.EXECUTOR_HEAD, Membership.executor_id.in_(ids)))
+    employee = db.scalar(select(Employee.id).where(Employee.organization_id == org_id, Employee.user_id == user.id,
+                          Employee.is_active, Employee.executor_id.in_(ids)).limit(1))
+    return head is not None or employee is not None
+
+
+def permissions(scope, req):
+    admin = scope.user.is_admin
+    ceo = admin or (scope.workflow_role == Role.CEO)
+    buyer = admin or req.procurement_employee_id in scope.procurement_own
+    cfo = Perm.SUPERVISE in scope.perms
+    stage = req.workflow_stage
+    return {"ceo": ceo, "buyer": buyer, "cfo": cfo, "legal": scope.workflow_legal,
+            "can_act": (stage in ("ceo_review", "offer_review", "waiting", "trash", "rejected") and ceo)
+                or (stage == "selection" and buyer) or (stage == "financing" and cfo)
+                or (stage == "legal_review" and scope.workflow_legal)}
+
+
+def need(scope, req, who, *stages):
+    if not req.workflow_stage or req.workflow_stage not in stages:
+        raise WorkflowError("Действие недоступно на текущем этапе заявки")
+    if not permissions(scope, req)[who]:
+        raise PermissionError("Недостаточно прав для этого этапа заявки")
+
+
+def move(db, req, user, stage, comment=""):
+    previous = req.workflow_stage
+    req.workflow_stage, req.status = stage, RAW.get(stage, "pending")
+    req.reject_reason = comment if stage in ("waiting", "trash", "rejected") else ""
+    assets.event(db, req, user, "workflow", f"{STAGES.get(previous, previous)} → {STAGES[stage]}"
+                 + (f": {comment}" if comment else ""))
+
+
+def start(db, req, scope):
+    if req.workflow_stage != "draft" or not scope.can_edit(req):
+        raise WorkflowError("Подать можно свой черновик заявки")
+    assets.validate(db, req)
+    if req.cost_kind:
+        asset_route.check_cost(db, req)
+    if req.needed_on:
+        asset_route.recompute(db, req)
+    move(db, req, scope.user, "ceo_review")
+
+
+def ceo_decision(db, req, scope, decision, employee_id, comment):
+    need(scope, req, "ceo", "ceo_review", "waiting", "trash", "rejected")
+    if decision == "selection":
+        person = assets._own(db, req, Employee, employee_id or req.procurement_employee_id, "Ответственный за закупку")
+        if person is None or not person.is_active:
+            raise WorkflowError("Назначьте действующего сотрудника ответственным за закупку")
+        req.procurement_employee_id = person.id
+        req.selected_offer_id = req.offer_approved_by = req.offer_approved_at = None
+        move(db, req, scope.user, "selection", comment)
+        assets.event(db, req, scope.user, "buyer_assigned", person.full_name)
+    elif decision in ("waiting", "trash", "rejected"):
+        if not comment.strip():
+            raise WorkflowError("Укажите причину решения")
+        if decision == "waiting" and req.workflow_stage != "waiting":
+            req.resume_stage = req.workflow_stage if req.workflow_stage in ACTIVE else "ceo_review"
+        move(db, req, scope.user, decision, comment)
+    elif decision == "resume":
+        move(db, req, scope.user, req.resume_stage if req.resume_stage in ACTIVE else "ceo_review", comment)
+    else:
+        raise WorkflowError("Неизвестное решение CEO")
+
+
+def offer(db, req, offer_id):
+    if offer_id is None:
+        raise WorkflowError("Выберите вариант закупки")
+    item = db.get(AssetRequestOffer, offer_id)
+    if item is None or item.request_id != req.id:
+        raise WorkflowError("Вариант не найден в этой заявке")
+    return item
+
+
+def add_offer(db, req, scope, data):
+    need(scope, req, "buyer", "selection")
+    assets._own(db, req, Counterparty, data.get("counterparty_id"), "Поставщик")
+    item = AssetRequestOffer(request_id=req.id, created_by=scope.user.id, **data)
+    db.add(item)
+    db.flush()
+    assets.event(db, req, scope.user, "offer_added", f"Вариант № {item.id}: {item.supplier_name}, {item.unit_price} ₽ за ед.")
+    return item
+
+
+def submit_offers(db, req, scope):
+    need(scope, req, "buyer", "selection")
+    if db.scalar(select(AssetRequestOffer.id).where(AssetRequestOffer.request_id == req.id,
+                   AssetRequestOffer.rejected.is_(False)).limit(1)) is None:
+        raise WorkflowError("Добавьте хотя бы один вариант закупки")
+    move(db, req, scope.user, "offer_review")
+
+
+def review_offer(db, req, scope, decision, offer_id, comment):
+    need(scope, req, "ceo", "offer_review")
+    if decision == "approve":
+        item = offer(db, req, offer_id)
+        if item.rejected:
+            raise WorkflowError("Этот вариант уже отклонён — выберите другой")
+        req.selected_offer_id = item.id
+        req.offer_approved_by, req.offer_approved_at = scope.user.id, dt.datetime.now(dt.UTC)
+        move(db, req, scope.user, "financing", f"Утверждён вариант № {item.id}. {comment}")
+    elif decision == "selection":
+        if not comment.strip():
+            raise WorkflowError("Укажите, что нужно доработать")
+        if offer_id is not None:
+            offer(db, req, offer_id).rejected = True
+        move(db, req, scope.user, "selection", comment)
+    elif decision in ("waiting", "rejected", "trash"):
+        if not comment.strip():
+            raise WorkflowError("Укажите причину решения")
+        req.resume_stage = "offer_review"
+        move(db, req, scope.user, decision, comment)
+
+
+def hold(db, req, scope, decision, comment):
+    who = "cfo" if req.workflow_stage == "financing" else "legal"
+    need(scope, req, who, "financing", "legal_review")
+    if not comment.strip():
+        raise WorkflowError("Укажите причину решения")
+    req.resume_stage = req.workflow_stage
+    move(db, req, scope.user, decision, comment)
+
+
+def finance(db, req, scope, data):
+    need(scope, req, "cfo", "financing")
+    if not data["funding_source"].strip():
+        raise WorkflowError("Укажите источник финансирования")
+    selected = offer(db, req, req.selected_offer_id) if req.selected_offer_id else None
+    if selected is None and not req.workflow_migrated:
+        raise WorkflowError("Сначала CEO должен утвердить вариант закупки")
+    if selected:
+        data.update(model_name=selected.model_name, price=selected.unit_price)
+        if selected.counterparty_id is not None:
+            data["counterparty_id"] = selected.counterparty_id
+    if not data.get("contract_id"):
+        raise WorkflowError("Выберите договор для юридического согласования")
+    existing = assets.linked_payments(db, req)
+    if existing:
+        protected = ("price", "counterparty_id", "legal_entity_id", "contract_id", "purchase_kind", "pay_date",
+                     "bank_account_id", "article_id", "lease_payment", "lease_months")
+        if any(data.get(k) != getattr(req, k) for k in protected):
+            raise WorkflowError("По прежнему решению уже есть платежи: условия закупки менять нельзя")
+    for key, value in data.items():
+        setattr(req, key, value)
+    assets.validate_decision(db, req)
+    if req.cost_kind:
+        asset_route.check_cost(db, req)
+    if req.needed_on:
+        asset_route.recompute(db, req)
+    if req.purchase_kind == "leasing" and not (req.lease_payment and req.lease_months and req.pay_date):
+        raise WorkflowError("Для лизинга укажите платёж, срок и дату первого платежа")
+    req.financing_by, req.financing_at = scope.user.id, dt.datetime.now(dt.UTC)
+    req.legal_approved_by = req.legal_approved_at = None
+    move(db, req, scope.user, "legal_review", req.funding_source)
+
+
+def legal_approve(db, req, scope, comment):
+    need(scope, req, "legal", "legal_review")
+    assets.validate_decision(db, req)
+    if not req.contract_id or not req.funding_source.strip():
+        raise WorkflowError("Нужны договор и источник финансирования от CFO")
+    if not assets.linked_payments(db, req):
+        finance_actor = db.get(User, req.financing_by)
+        if finance_actor is None:
+            raise WorkflowError("Не найдено решение CFO об источнике финансирования")
+        if req.purchase_kind == "leasing":
+            req.status = "approved"
+            try:
+                leasing.set_lease(db, req, finance_actor, contract_id=req.contract_id, payment=req.lease_payment,
+                    months=req.lease_months, first_payment=req.pay_date, bank_account_id=req.bank_account_id,
+                    article_id=req.article_id)
+            except leasing.LeasingError as exc:
+                raise WorkflowError(str(exc)) from None
+        else:
+            assets.create_payments(db, req, finance_actor)
+    req.legal_approved_by, req.legal_approved_at = scope.user.id, dt.datetime.now(dt.UTC)
+    req.legal_comment = comment
+    req.decided_by, req.decided_at = scope.user.id, req.legal_approved_at
+    move(db, req, scope.user, "ordered", "Договор согласован юридической службой. " + comment)
+
+
+def document_right(scope, req, kind):
+    p = permissions(scope, req)
+    return ((kind == "offer" and req.workflow_stage == "selection" and p["buyer"])
+            or (kind in ("contract", "other") and
+                ((req.workflow_stage == "financing" and p["cfo"])
+                 or (req.workflow_stage == "legal_review" and p["legal"]))))

@@ -595,3 +595,28 @@ table.recon thead th, .table-scroll thead th, .item-lines thead th {
 .fm-manual { background:#fff0ac; padding:3px 5px; border-radius:3px; }
 .fm-pending { opacity:.45; pointer-events:none; }
 @media(max-width:850px) { .fm-cards { grid-template-columns:1fr; } .fm-scenario label, .fm-scenario select { max-width:100%; } }
+
+/* Канбан закупки имущества */
+.asset-kanban { display:flex; gap:14px; align-items:flex-start; overflow-x:auto; padding:8px 0 20px; scroll-snap-type:x proximity; }
+.kanban-column { flex:0 0 290px; background:#f1f5f9; border:1px solid #dbe3ec; border-radius:12px; padding:12px; min-height:230px; scroll-snap-align:start; }
+.kanban-column h2 { display:flex; justify-content:space-between; gap:10px; align-items:flex-start; font-size:15px; line-height:1.35; margin:0 0 14px; padding-bottom:12px; border-bottom:3px solid #94a3b8; }
+.kanban-count { border-radius:15px; background:#e2e8f0; padding:1px 8px; font-size:12px; }
+.stage-ceo_review h2,.stage-offer_review h2 { border-color:#8b5cf6; }
+.stage-selection h2 { border-color:#0ea5e9; }
+.stage-financing h2 { border-color:#f59e0b; }
+.stage-legal_review h2 { border-color:#14b8a6; }
+.stage-ordered h2,.stage-received h2 { border-color:#22c55e; }
+.stage-waiting h2 { border-color:#eab308; }
+.stage-trash h2,.stage-rejected h2 { border-color:#ef4444; }
+.kanban-card { background:#fff; border:1px solid #dbe3ec; border-radius:9px; padding:12px; margin-bottom:12px; box-shadow:0 1px 3px #0f172a0b; overflow-wrap:anywhere; }
+.kanban-card p { margin:7px 0; font-size:12px; }
+.kanban-meta { font-size:11px; color:#64748b; margin-bottom:7px; }
+.kanban-title { background:none; border:0; color:#0f172a; padding:0; font-size:14px; font-weight:600; text-align:left; white-space:normal; line-height:1.4; }
+.kanban-actions { margin-top:12px; }
+.kanban-actions select { width:100%; max-width:100%; }
+.procurement-offer { border:1px solid #dbe3ec; border-radius:8px; padding:12px; margin:12px 0; }
+.procurement-offer.selected { border-color:#16a34a; background:#f0fdf4; }
+.procurement-details .form-actions { flex-wrap:wrap; }
+.procurement-upload { padding:12px 0; }
+.legal-stamp { background:#ecfdf5; border:1px solid #6ee7b7; border-radius:8px; padding:12px; }
+@media (max-width:640px) { .kanban-column { flex-basis:260px; } }

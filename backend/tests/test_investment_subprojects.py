@@ -252,3 +252,8 @@ def test_migration_restores_project_for_existing_asset_payment(client, inv, db):
     finally:
         db.close()
         command.upgrade(cfg, "head")
+
+
+# Проверки совместимости с историческим маршрутом заявок.
+import pytest as _pytest_legacy
+pytestmark = _pytest_legacy.mark.usefixtures("legacy_asset_workflow")

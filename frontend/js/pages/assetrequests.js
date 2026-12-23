@@ -7,11 +7,11 @@ import { openManualStatus } from "../manualstatus.js";
 import { el, instruction, openForm, toast } from "../ui.js";
 import { projectFields, projectValue, wireProjectFields } from "../investprojects.js";
 import { loadReferences } from "./journal.js";
+import { procurementUI, PROCUREMENT_STAGES } from "./assetprocurement.js";
 
 // «to_act» — ждут моего решения, «over» — сверх бюджета (рассматриваются отдельно)
-const STATUS_FILTER = [["", "Все"], ["to_act", "Ждут моего решения"], ["over", "Сверх бюджета"],
-  ["draft,revision,rejected", "Черновики, доработка, отклонённые"], ["pending", "На согласовании"],
-  ["approved,ordered,shipped", "Закупаются"], ["delivered", "Доставлены"], ["received,cancelled", "Закрытые"]];
+const STATUS_FILTER = [["", "Все"], ["to_act", "Ждут моего действия"], ["over", "Сверх бюджета"],
+  ...PROCUREMENT_STAGES.map(([key,title]) => [`stage:${key}`,title])];
 const KINDS = [["prepay", "Предоплата"], ["deferral", "Отсрочка"], ["leasing", "Лизинг"]];
 const COST_KINDS = [["", "— выберите —"], ["invest", "Инвестиционная (капвложение)"], ["opex", "Операционная (расход)"]];
 const OPEN = ["pending", "approved", "ordered", "shipped", "delivered"];
@@ -21,6 +21,8 @@ const ACTIONS = { created: "создал(а)", edited: "изменил(а)", sub
   lease: "заполнил(а) лизинг", lease_removed: "снял(а) сведения о лизинге", cost: "указал(а) вид затрат",
   approved: "принял(а) решение", rejected: "отклонил(а)", unapproved: "вернул(а) на решение", cancelled: "отменил(а)",
   status: "сменил(а) статус вручную:",
+  workflow: "изменил(а) этап", buyer_assigned: "назначил(а) ответственного за закупку",
+  offer_added: "добавил(а) вариант закупки", workflow_migrated: "перевёл(а) заявку на новый маршрут",
   delivery: "отметил(а) поставку", received: "принял(а)", receipt_undone: "отменил(а) приёмку",
   file: "приложил(а) файл", file_removed: "убрал(а) файл" };
 const idOrNull = (v) => (v ? Number(v) : null);
@@ -33,11 +35,14 @@ export function assetRequestsTab(box, ctx) {
   let organizationId = null;
   let loadVersion = 0;
   let searchTimer;
+  let viewMode = "kanban";
+  let showClosed = false;
   const filters = { search: "", counterparty_id: "", cfo_id: "", executor_id: "" };
   const filterSelects = new Map();
   const knownOptions = { counterparty_id: new Map(), cfo_id: new Map(), executor_id: new Map() };
   const can = (perm) => ctx.org().permissions.includes(perm);
   const listBox = el("div");
+  const procurement = procurementUI(ctx, load);
 
   function render() {
     const ref = ctx.ref();
@@ -68,25 +73,23 @@ export function assetRequestsTab(box, ctx) {
     const mineBox = el("input", { type: "checkbox", checked: mine, "aria-label": "Мои заявки" });
     mineBox.addEventListener("change", () => { mine = mineBox.checked; load(); });
     box.replaceChildren(
-      instruction("Заявка на имущество: что нужно, сколько, для какого ЦФО (не выбран — вся компания), когда нужно, "
-        + "ориентир цены и кто закупает (ЦФУ или сам ЦФО). Подают руководитель ЦФО, руководитель ЦФУ (закупает его ЦФУ), "
-        + "сотрудник, инженер, оператор АХО, финансовый директор. Согласование: "
-        + "руководители ЦФО снизу вверх — от ЦФО заявки (руководитель ЦФО сам себя не согласует — сразу вышестоящий) "
-        + "до верха; ЦФО без руководителя пропускается. Затем система ставит отметку о бюджете: план ДДС ветки ЦФО "
-        + "по статье «Покупка основных средств» на месяц «когда нужно» минус другие заявки на имущество ветки этого "
-        + "месяца. В рамках бюджета — заявка у финансового директора; сверх бюджета — сначала у CEO, потом у "
-        + "финансового директора. Финансовый директор может поменять отметку вручную с комментарием. Отклонить или "
-        + "вернуть на доработку может тот, у кого заявка, или финансовый директор. Финансовый директор принимает "
-        + "решение: наименование, поставщик, ответственный, вариант закупки — оплата попадает в платёжный календарь "
-        + "(лизинг — периодическим платежом). Поставку отмечают оператор АХО или ЦФУ, который закупает: заказано → "
-        + "отгружено → доставлено → приёмка. Заявки сверх бюджета — отдельным списком «Сверх бюджета». "
-        + "Много заявок сразу — «Шаблон Excel» → заполнить → «Загрузить из Excel»: заявки создаются черновиками "
-        + "(проверьте и подайте); если в какой-то строке ошибка, не загружается ничего, ошибки — по номерам строк."),
+      instruction("Канбан закупки имущества: руководитель ЦФО или ЦФУ создаёт заявку и передаёт CEO. "
+        + "CEO направляет в подбор, ожидание или корзину и назначает ответственного сотрудника за закупку. "
+        + "Ответственный собирает варианты и файлы коммерческих предложений; CEO утверждает вариант. "
+        + "CFO указывает источник финансирования и договор; юридическая служба ЦФУ 2.5 согласовывает договор. "
+        + "После её отметки заявка переходит в «Заказано», затем — отгрузка, доставка и приёмка. "
+        + "В ожидании сохраняется этап возврата. Ответственный за закупку и МОЛ — отдельные поля. "
+        + "PDF, Word, Excel и изображения прикрепляются к вариантам и договору, до 10 МБ на файл. "
+        + "Закрытые этапы можно показать переключателем; доступен также вид таблицы."),
       el("div", { class: "filters" },
         can("asset_request") ? el("button", { type: "button", onclick: () => editRequest(null) }, "+ Заявка на имущество") : "",
         ...(can("asset_request") ? excelButtons() : []),
         el("label", { class: "inline" }, "Статус ", status),
-        el("label", { class: "check" }, mineBox, " Мои")),
+        el("label", { class: "check" }, mineBox, " Мои"),
+        el("button", {type:"button", class: viewMode === "kanban" ? "" : "secondary", onclick:()=>{viewMode="kanban";render();load();}},"Канбан"),
+        el("button", {type:"button", class: viewMode === "table" ? "" : "secondary", onclick:()=>{viewMode="table";render();load();}},"Таблица"),
+        el("label", {class:"check"},el("input",{type:"checkbox",checked:showClosed,"aria-label":"Показать закрытые этапы",
+          onchange:e=>{showClosed=e.target.checked;load();}})," Закрытые этапы")),
       el("div", { class: "filters" },
         search,
         select("counterparty_id", "Поставщик", "Все поставщики"),
@@ -157,7 +160,8 @@ export function assetRequestsTab(box, ctx) {
     const version = ++loadVersion;
     const orgId = ctx.org().id;
     const p = new URLSearchParams();
-    if (filter === "to_act") p.set("to_act", "true");
+    if (filter.startsWith("stage:")) p.set("stage", filter.slice(6));
+    else if (filter === "to_act") p.set("to_act", "true");
     else if (filter === "over") p.set("budget", "over");
     else if (filter) p.set("status", filter);
     if (mine) p.set("mine", "true");
@@ -172,6 +176,7 @@ export function assetRequestsTab(box, ctx) {
     }
     if (version !== loadVersion || orgId !== ctx.org().id) return;
     refreshFilterOptions(rows);
+    if (viewMode === "kanban") { renderKanban(rows); return; }
     if (!rows.length) {
       listBox.replaceChildren(el("p", { class: "muted" }, p.size ? "По выбранным фильтрам заявок нет." : "Заявок пока нет."));
       return;
@@ -199,6 +204,30 @@ export function assetRequestsTab(box, ctx) {
         tr.addEventListener("click", (e) => { if (!e.target.closest("select, button")) openCard(r); });
         return tr;
       }))));
+  }
+
+  function renderKanban(rows) {
+    const closed = new Set(["received","trash","rejected"]);
+    const columns = PROCUREMENT_STAGES.filter(([key]) => showClosed || !closed.has(key) || filter === `stage:${key}`);
+    const board = el("div", {class:"asset-kanban", "aria-label":"Канбан заявок на имущество"});
+    for (const [key,title] of columns) {
+      const group = rows.filter(r => (r.workflow_stage || r.status) === key);
+      board.append(el("section", {class:`kanban-column stage-${key}`, "aria-label": title},
+        el("h2",{},title,el("span",{class:"kanban-count"},String(group.length))),
+        ...group.map(r => el("article",{class:"kanban-card","data-number":r.number},
+          el("div",{class:"kanban-meta"},`№ ${r.number} · ${ruDate(r.created_at.slice(0,10))}`),
+          el("button",{type:"button",class:"kanban-title",onclick:()=>openCard(r)},`${r.name} × ${r.quantity}`),
+          el("p",{},r.cfo_name), r.executor_name ? el("p",{class:"muted small"},`ЦФУ: ${r.executor_name}`) : "",
+          el("p",{class:"small"},`Закупка: ${r.procurement_employee_name || "ответственный не назначен"}`),
+          r.counterparty_name ? el("p",{class:"small"},r.counterparty_name) : "",
+          el("strong",{},r.total ? `${money(r.total)} ₽` : r.amount ? `≈ ${money(r.amount)} ₽` : "Стоимость уточняется"),
+          r.needed_on ? el("p",{class:"small"},`Нужно: ${ruDate(r.needed_on)}`) : "",
+          r.selected_offer_id ? el("span",{class:"badge"},"Вариант выбран") : "",
+          el("div",{class:"kanban-actions"},actions(r)))),
+        !group.length ? el("p",{class:"muted small"},"Нет заявок") : ""));
+    }
+    listBox.replaceChildren(filter === "over" && rows.length ? overSummary(rows) : "",
+      !rows.length ? el("p",{class:"muted"},"По выбранным фильтрам заявок нет.") : "",board);
   }
 
   function budgetBadge(r) {
@@ -285,6 +314,17 @@ export function assetRequestsTab(box, ctx) {
 
   function actions(r) {
     const list = [];
+    if (r.workflow_stage) {
+      list.push(...procurement.actions(r));
+      if (r.workflow_stage === "draft" && r.can_edit) list.unshift(["edit","Изменить"],["submit","Передать CEO"]);
+      if (r.can_delete) list.push(["delete","Удалить"]);
+      if (r.can_delivery && ["ordered","shipped"].includes(r.workflow_stage)) {
+        if (r.workflow_stage === "ordered") list.push(["shipped","Отгружено"]);
+        list.push(["delivered","Доставлено…"]);
+      }
+      if (r.can_receive) list.push(["receive","Принять…"]);
+      return actionMenu(r,list);
+    }
     const editable = EDITABLE.includes(r.status);
     const step = r.route.find((s) => s.state === "current")?.key;
     if (editable && r.can_edit) list.push(["edit", "Изменить"], ["submit", "Подать на согласование"]);
@@ -311,6 +351,10 @@ export function assetRequestsTab(box, ctx) {
     }
     if (can("supervise")) list.push(["status", "Сменить статус вручную…"]);
     if (!list.length) return "";
+    return actionMenu(r,list);
+  }
+
+  function actionMenu(r,list) {
     const menu = el("select", { class: "action-menu", "aria-label": `Действие с заявкой ${r.number}` },
       el("option", { value: "" }, "Действие…"), ...list.map(([v, t]) => el("option", { value: v }, t)));
     menu.addEventListener("change", () => { const v = menu.value; menu.value = ""; run(r, v); });
@@ -327,6 +371,8 @@ export function assetRequestsTab(box, ctx) {
   }
 
   function run(r, action) {
+    if (action === "wf-details") return openCard(r);
+    if (action.startsWith("wf-")) return procurement.run(r,action);
     if (action === "edit") editRequest(r);
     else if (action === "status") openManualStatus("asset-requests", r, load);
     else if (action === "delete") {
@@ -497,6 +543,8 @@ export function assetRequestsTab(box, ctx) {
         { name: "executor_id", label: "Кто закупает", type: "select",
           options: options(ref.executors ?? [], (e) => e.name, ctx.org().role === "executor_head" ? "— мой ЦФУ —" : "— сам ЦФО —") },
         { name: "estimated_price", label: "Ориентир цены за единицу, ₽", placeholder: "0,00" },
+        { name: "procurement_employee_id", label: "Предлагаемый ответственный за закупку", type: "select",
+          options: options(ref.employees, e => e.full_name, "— назначит CEO —") },
         ...costFields(opts),
         { name: "justification", label: "Зачем (обоснование)", type: "textarea" },
       ],
@@ -507,6 +555,7 @@ export function assetRequestsTab(box, ctx) {
         const body = { name: v.name, quantity: Number(v.quantity || 1), category_id: idOrNull(v.category_id),
           cfo_id: idOrNull(v.cfo_id), legal_entity_id: idOrNull(v.legal_entity_id), needed_on: v.needed_on || null,
           executor_id: idOrNull(v.executor_id),
+          procurement_employee_id: idOrNull(v.procurement_employee_id),
           estimated_price: v.estimated_price ? parseNumber(v.estimated_price) : null, justification: v.justification ?? "",
           ...costBody(v) };
         if (r) await api.put(`/api/asset-requests/${r.id}`, body);
@@ -599,6 +648,9 @@ export function assetRequestsTab(box, ctx) {
     }
     const field = (title, value) => (value ? el("tr", {}, el("th", {}, title), el("td", {}, value)) : "");
     const dialog = el("dialog", { class: "dialog wide" });
+    let workflowPanel;
+    try { workflowPanel = await procurement.panel(item, dialog); }
+    catch (err) { toast(err.message, "error"); return; }
     dialog.append(
       el("h2", {}, `Заявка на имущество № ${item.number}`),
       el("table", { class: "recon request-card" }, el("tbody", {},
@@ -626,8 +678,9 @@ export function assetRequestsTab(box, ctx) {
         field("Дата оплаты", item.pay_date ? ruDate(item.pay_date) : ""),
         field("Поставка", item.delivered_on ? `доставлено ${ruDate(item.delivered_on)}` : item.expected_on ? `ожидается ${ruDate(item.expected_on)}` : ""),
         field("Подал(а)", item.created_by_name), field("Решение", item.decided_by_name))),
-      item.route.length ? el("h3", {}, "Маршрут согласования") : "",
-      item.route.length ? el("ol", { class: "asset-route" }, ...item.route.map((x) => el("li", { class: `route-${x.state}` },
+      workflowPanel,
+      !item.workflow_stage && item.route.length ? el("h3", {}, "Маршрут согласования") : "",
+      !item.workflow_stage && item.route.length ? el("ol", { class: "asset-route" }, ...item.route.map((x) => el("li", { class: `route-${x.state}` },
         x.title, x.state === "done" ? " — согласовано" : x.state === "current" ? " — сейчас у него" : ""))) : "",
       item.receipts.length ? el("h3", {}, `Приёмки (принято ${item.received_quantity} из ${item.quantity})`) : "",
       item.receipts.length ? el("ul", { class: "asset-receipts" }, ...item.receipts.map((x) => el("li", {},

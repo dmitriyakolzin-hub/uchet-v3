@@ -60,3 +60,8 @@ def test_employee_sees_only_own(client, env, db, make_user, headers_for):  # noq
     assert [r["name"] for r in client.get(f"{o}/asset-requests", headers=emp).json()] == ["Лампа"]
     assert client.get(f"/api/asset-requests/{foreign['id']}", headers=emp).status_code == 404
     assert own.json()["can_receive"] is False
+
+
+# Проверки совместимости с историческим маршрутом заявок.
+import pytest as _pytest_legacy
+pytestmark = _pytest_legacy.mark.usefixtures("legacy_asset_workflow")

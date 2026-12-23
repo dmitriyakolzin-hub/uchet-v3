@@ -104,3 +104,8 @@ def test_asset_request_status(client, env, db, make_user, headers_for):  # noqa:
     manual = [e["details"] for e in events if e["action"] == "status"]
     assert manual[0].startswith("Черновик → На согласовании, с шага «Финансовый директор»")
     assert manual[2] == "Доставлено → На доработке; оплаты убраны из календаря; причина: другая модель"
+
+
+# Проверки совместимости с историческим маршрутом заявок.
+import pytest as _pytest_legacy
+pytestmark = _pytest_legacy.mark.usefixtures("legacy_asset_workflow")

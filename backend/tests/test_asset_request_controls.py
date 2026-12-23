@@ -136,3 +136,8 @@ def test_filters_combine_and_keep_visibility(client, env, db):  # noqa: F811
     for key in ("counterparty_id", "cfo_id", "executor_id"):
         assert client.get(url, headers=env["h"], params={key: 999999}).status_code == 404
 
+
+
+# Проверки совместимости с историческим маршрутом заявок.
+import pytest as _pytest_legacy
+pytestmark = _pytest_legacy.mark.usefixtures("legacy_asset_workflow")

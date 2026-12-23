@@ -268,3 +268,8 @@ def test_executor_head_journal_reports_notes(client, env):
     assert resp.status_code == 201 and resp.json()["executor_id"] == env["dept"]["id"]
     client.post(f"{o}/notes", headers=h["fd"], json={"report": "pl", "row_key": "y", "text": "чужое"})
     assert sorted(n["text"] for n in client.get(f"{o}/notes", headers=h["exec"]).json()) == ["много", "проверить счёт"]
+
+
+# Проверки совместимости с историческим маршрутом заявок.
+import pytest as _pytest_legacy
+pytestmark = _pytest_legacy.mark.usefixtures("legacy_asset_workflow")

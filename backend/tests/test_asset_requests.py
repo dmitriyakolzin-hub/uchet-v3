@@ -300,3 +300,8 @@ def test_approval_route_and_budget(client, env, db, make_user, headers_for):  # 
     assert resp.status_code == 200 and resp.json()["status"] == "ordered"
     events = [e["action"] for e in client.get(f"/api/asset-requests/{first['id']}/events", headers=h_buyer).json()]
     assert events == ["created", "edited", "submitted", "step_approved", "step_approved", "approved", "delivery"]
+
+
+# Проверки совместимости с историческим маршрутом заявок.
+import pytest as _pytest_legacy
+pytestmark = _pytest_legacy.mark.usefixtures("legacy_asset_workflow")
