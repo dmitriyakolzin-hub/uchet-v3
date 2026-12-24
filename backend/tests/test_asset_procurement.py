@@ -91,6 +91,7 @@ def test_full_workflow_and_legal_rights(client, procurement, db):
 def test_waiting_retains_stage_and_rejected_offer(client, procurement):
     e = procurement
     req, offer, _ = to_finance(client, e)
+    call(client, e, req, "hold", actor="h", decision="waiting", comment="А" * 1001, expected=422)
     held = call(client, e, req, "hold", actor="h", decision="waiting", comment="Ожидаем бюджет")
     assert held["workflow_stage"] == "waiting"
     assert client.get(f"/api/asset-requests/{req['id']}/workflow", headers=e["h"]).json()["resume_stage"] == "financing"

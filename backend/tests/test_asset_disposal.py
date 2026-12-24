@@ -93,3 +93,8 @@ def test_disposal(client, env, db, make_user, headers_for):  # noqa: F811
     listed = client.get(url, headers=engineer, params={"status": "rejected,cancelled"}).json()
     assert {x["number"] for x in listed} == {loss["number"], again["number"]}
     assert client.get(url, headers=env["other"]).status_code == 404
+
+
+# Подготовка приёмок через исторический маршрут: проверяется совместимость выбытия.
+import pytest as _pytest_legacy
+pytestmark = _pytest_legacy.mark.usefixtures("legacy_asset_workflow")

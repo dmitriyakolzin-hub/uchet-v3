@@ -16,13 +16,14 @@ from app.services import asset_procurement as flow, asset_requests as assets
 
 router = APIRouter(prefix="/api", tags=["Имущество"])
 Text = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
 
 
 class CeoIn(BaseModel):
     decision: Literal["selection", "waiting", "trash", "rejected", "resume"]
     employee_id: int | None = None
-    comment: Text = ""
+    comment: Reason = ""
 
 
 class OfferIn(BaseModel):
@@ -38,7 +39,7 @@ class OfferIn(BaseModel):
 class ReviewIn(BaseModel):
     decision: Literal["approve", "selection", "waiting", "rejected", "trash"]
     offer_id: int | None = None
-    comment: Text = ""
+    comment: Reason = ""
 
 
 class FinanceIn(DecisionIn):
@@ -47,7 +48,7 @@ class FinanceIn(DecisionIn):
 
 class HoldIn(BaseModel):
     decision: Literal["waiting", "rejected", "financing"]
-    comment: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    comment: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 
 
 class CommentIn(BaseModel):
