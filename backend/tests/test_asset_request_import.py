@@ -87,3 +87,8 @@ def test_import_branch(client, env):  # noqa: F811
                  h=env["head"]).json()
     assert out["created"] == [1]
     assert upload(client, env, [["Стол"]], h=env["ceo"]).status_code == 403
+
+
+# Проверки совместимости с историческим маршрутом заявок.
+import pytest as _pytest_legacy
+pytestmark = _pytest_legacy.mark.usefixtures("legacy_asset_workflow")

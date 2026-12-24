@@ -107,3 +107,8 @@ def test_invest_and_opex(client, env, db, make_user, headers_for):  # noqa: F811
     assert resp.status_code == 200, resp.text
     [fa] = client.get(f"{o}/fixed-assets", headers=h).json()
     assert fa["project_id"] == project["id"]
+
+
+# Проверки совместимости с историческим маршрутом заявок.
+import pytest as _pytest_legacy
+pytestmark = _pytest_legacy.mark.usefixtures("legacy_asset_workflow")

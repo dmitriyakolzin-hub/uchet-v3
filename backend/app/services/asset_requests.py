@@ -36,6 +36,7 @@ from app.services import payment_requests as payments
 from app.services.articles import is_group, system_article
 
 EDITABLE = ("draft", "revision", "rejected")  # правит автор (или ФД); после правки — снова черновик
+NEW_REQUEST_STAGE = "draft"
 DELIVERY = ("approved", "ordered", "shipped", "delivered")  # статусы поставки по порядку
 MAX_LEASE_MONTHS = 120
 
@@ -73,6 +74,7 @@ def validate(db: Session, req: AssetRequest) -> None:
     _own(db, req, Cfo, req.cfo_id, "ЦФО")
     _own(db, req, LegalEntity, req.legal_entity_id, "Юрлицо")
     _own(db, req, Executor, req.executor_id, "ЦФУ (кто закупает)")
+    _own(db, req, Employee, req.procurement_employee_id, "Ответственный за закупку")
     _own(db, req, InvestmentProject, req.project_id, "Инвестпроект")
     _own(db, req, Article, req.budget_article_id, "Статья бюджета")
 

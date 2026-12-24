@@ -31,6 +31,13 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 TEST_PASSWORD = "correct-horse-battery"
 
 
+@pytest.fixture
+def legacy_asset_workflow(monkeypatch):
+    """Исторический маршрут проверяется отдельно от нового процесса CEO/CFO/юристов."""
+    from app.services import asset_requests
+    monkeypatch.setattr(asset_requests, "NEW_REQUEST_STAGE", None)
+
+
 def alembic_config() -> Config:
     cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     cfg.attributes["database_url"] = get_settings().database_url

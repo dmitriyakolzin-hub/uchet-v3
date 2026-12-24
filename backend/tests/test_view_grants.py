@@ -50,3 +50,8 @@ def test_view_grants(client, env, db, make_user, headers_for):  # noqa: F811
     grant(client, env, emp_user, "employee", see_all_requests=True)
     seen = client.get(f"/api/asset-requests/{foreign['id']}", headers=emp)
     assert seen.status_code == 200 and seen.json()["can_receive"] is False and seen.json()["can_edit"] is False
+
+
+# Проверки совместимости с историческим маршрутом заявок.
+import pytest as _pytest_legacy
+pytestmark = _pytest_legacy.mark.usefixtures("legacy_asset_workflow")

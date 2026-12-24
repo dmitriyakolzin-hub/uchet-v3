@@ -74,3 +74,8 @@ def test_lease_contract(client, env, db, make_user, headers_for):  # noqa: F811
     assert view["payment"] == "20000.00"
     events = [e["action"] for e in client.get(f"/api/asset-requests/{fridge['id']}/events", headers=env["h"]).json()]
     assert events[-2:] == ["lease", "lease_removed"]
+
+
+# Проверки совместимости с историческим маршрутом заявок.
+import pytest as _pytest_legacy
+pytestmark = _pytest_legacy.mark.usefixtures("legacy_asset_workflow")

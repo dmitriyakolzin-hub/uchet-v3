@@ -23,6 +23,7 @@ from app.api import (
     volumes,
     asset_operation,
     asset_requests,
+    asset_procurement,
     leasing,
     assets,
     auth,
@@ -99,6 +100,7 @@ def create_app() -> FastAPI:
     app.include_router(purchases.router)
     app.include_router(assets.router)
     app.include_router(asset_requests.router)
+    app.include_router(asset_procurement.router)
     app.include_router(leasing.router)
     app.include_router(asset_operation.router)
     app.include_router(asset_disposal.router)

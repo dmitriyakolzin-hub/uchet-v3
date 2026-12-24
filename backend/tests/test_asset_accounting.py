@@ -112,3 +112,8 @@ def test_lease_remaining_and_labels(client, env, db, make_user, headers_for):  #
                       params={"ids": [items[0]["id"]], "base": "javascript:alert(1)"}).status_code == 422
     assert client.get(f"{env['o']}/asset-labels", headers=env["other"],
                       params={"ids": [items[0]["id"]], "base": "https://x.ru"}).status_code == 404
+
+
+# Проверки совместимости с историческим маршрутом заявок.
+import pytest as _pytest_legacy
+pytestmark = _pytest_legacy.mark.usefixtures("legacy_asset_workflow")

@@ -56,6 +56,7 @@ from app.models.asset import (
 )
 from app.services import asset_request_import as request_import
 from app.services import asset_requests as service
+from app.services import asset_procurement as workflow
 from app.services import asset_route as route
 from app.services import leasing
 from app.services import assets as asset_service
@@ -82,6 +83,7 @@ class RequestIn(BaseModel):
     estimated_price: Money | None = None
     needed_on: dt.date | None = None  # когда нужно: по бюджету этого месяца проверяется заявка
     executor_id: int | None = None  # кто закупает (ЦФУ); пусто — сам ЦФО
+    procurement_employee_id: int | None = None
     # вид затрат (21.3): invest — инвестпроект + статья вложений, opex — статья расходов ОПиУ
     cost_kind: Literal["invest", "opex"] | None = None
     project_id: int | None = None
@@ -172,6 +174,12 @@ class StepOut(BaseModel):
 
 
 class RequestOut(BaseModel):
+    workflow_stage: str | None = None
+    procurement_employee_id: int | None = None
+    procurement_employee_name: str = ""
+    workflow_permissions: dict[str, bool] = {}
+    selected_offer_id: int | None = None
+    funding_source: str = ""
     id: int
     organization_id: int
     number: int
@@ -292,7 +300,10 @@ class Scope:
         self.user = user
         self.perms = org_permissions(db, user, organization_id)
         self.own = asset_service.own_employee_ids(db, user, organization_id)
+        self.procurement_own = set(db.scalars(select(Employee.id).where(Employee.id.in_(self.own), Employee.is_active)))
         membership = role_in(db, user, organization_id)
+        self.workflow_role = membership.role if membership else None
+        self.workflow_legal = workflow.legal_staff(db, user, organization_id)
         self.only_own = not user.is_admin and membership is not None and membership.role == Role.MOL
         root = cfo_scope(db, user, organization_id)
         self.branch = branch_ids(db, root) if root is not None else None
@@ -310,6 +321,9 @@ class Scope:
         return self.all_requests or self.role_visible(req)
 
     def role_visible(self, req: AssetRequest) -> bool:
+        if req.workflow_stage and (req.procurement_employee_id in self.own or
+            (self.workflow_legal and (req.workflow_stage == "legal_review" or req.legal_approved_at is not None))):
+            return True
         if req.created_by == self.user.id:
             return True
         if self.employee:
@@ -323,6 +337,8 @@ class Scope:
         return True
 
     def can_receive(self, req: AssetRequest) -> bool:
+        if req.workflow_stage is not None and req.workflow_stage not in ("ordered", "shipped", "delivered"):
+            return False
         if not self.role_visible(req):  # видна только по отметке «видит все заявки» — без действий
             return False
         return (Perm.ASSETS_EDIT in self.perms or (Perm.ASSET_REQUEST in self.perms and not self.employee)
@@ -330,9 +346,12 @@ class Scope:
                 or (req.employee_id is not None and req.employee_id in self.own))
 
     def can_delivery(self, req: AssetRequest) -> bool:
-        return Perm.ASSETS_EDIT in self.perms or self.purchaser(req)
+        return Perm.ASSETS_EDIT in self.perms or self.purchaser(req) or (
+            req.workflow_stage is not None and req.procurement_employee_id in self.procurement_own)
 
     def can_act(self, req: AssetRequest) -> bool:
+        if req.workflow_stage is not None:
+            return workflow.permissions(self, req)["can_act"]
         return route.can_act(self.db, self.user, req, self.perms)
 
     def can_stop(self, req: AssetRequest) -> bool:
@@ -370,6 +389,11 @@ def _status(req: AssetRequest, *allowed: str) -> None:
                             detail=f"Заявка: {ASSET_REQUEST_STATUSES[req.status].lower()} — это действие недоступно")
 
 
+def _legacy(req: AssetRequest):
+    if req.workflow_stage is not None:
+        raise HTTPException(422, detail="Используйте действия нового маршрута на карточке заявки")
+
+
 def _names(db: Session, model, ids, label) -> dict[int, str]:
     ids = {i for i in ids if i is not None}
     return {r.id: label(r) for r in db.scalars(select(model).where(model.id.in_(ids)))} if ids else {}
@@ -387,7 +411,7 @@ def _out(db: Session, requests: list[AssetRequest], scope: Scope) -> list[Reques
     entities = _names(db, LegalEntity, ids("legal_entity_id"), lambda e: e.short_name)
     counterparties = _names(db, Counterparty, ids("counterparty_id"), lambda c: c.name)
     contracts = _names(db, Contract, ids("contract_id"), lambda c: c.name or f"№ {c.number}")
-    employees = _names(db, Employee, ids("employee_id"), lambda e: e.full_name)
+    employees = _names(db, Employee, ids("employee_id") + ids("procurement_employee_id"), lambda e: e.full_name)
     executors = _names(db, Executor, ids("executor_id"), lambda e: e.name)
     from app.services.investment_projects import RESERVING_STATUSES, project_name, reserved
     project_rows = list(db.scalars(select(InvestmentProject).where(
@@ -429,6 +453,10 @@ def _out(db: Session, requests: list[AssetRequest], scope: Scope) -> list[Reques
         steps = list(r.route or [])
         done = r.step if r.status == "pending" else (len(steps) if r.status not in service.EDITABLE else 0)
         rows.append(RequestOut(
+            workflow_stage=r.workflow_stage, procurement_employee_id=r.procurement_employee_id,
+            procurement_employee_name=employees.get(r.procurement_employee_id, ""),
+            workflow_permissions=workflow.permissions(scope, r) if r.workflow_stage else {},
+            selected_offer_id=r.selected_offer_id, funding_source=r.funding_source,
             needed_on=r.needed_on, executor_id=r.executor_id, executor_name=executors.get(r.executor_id, ""),
             amount=need, cost_kind=r.cost_kind, cost_kind_title=route.COST_KINDS.get(r.cost_kind or "", ""),
             project_id=r.project_id, project_name=projects.get(r.project_id, ""),
@@ -437,7 +465,9 @@ def _out(db: Session, requests: list[AssetRequest], scope: Scope) -> list[Reques
             route=[StepOut(key=k, title=route.step_title(k, cfo_names),
                            state="done" if i < done else "current" if i == done and r.status == "pending" else "next")
                    for i, k in enumerate(steps)],
-            step_title=route.step_title(route.current_step(r), cfo_names) if route.current_step(r) else "",
+            step_title=({"ceo_review": "CEO", "offer_review": "CEO", "selection": employees.get(r.procurement_employee_id, ""),
+                         "financing": "CFO", "legal_review": "ЦФУ 2.5"}.get(r.workflow_stage, "")
+                        if r.workflow_stage else route.step_title(route.current_step(r), cfo_names) if route.current_step(r) else ""),
             can_act=scope.can_act(r), budget_mark=r.budget_mark,
             budget_mark_title=BUDGET_MARKS.get(r.budget_mark or "", ""), budget_manual=r.budget_manual,
             budget_comment=r.budget_comment, budget_cfo_name=cfo_names.get(r.budget_cfo_id, ""),
@@ -447,7 +477,7 @@ def _out(db: Session, requests: list[AssetRequest], scope: Scope) -> list[Reques
             can_delivery=r.status in ("approved", "ordered", "shipped") and scope.can_delivery(r),
             lease_pending=leasing.pending(r),
             id=r.id, organization_id=r.organization_id, number=r.number, status=r.status,
-            status_title=ASSET_REQUEST_STATUSES[r.status], name=r.name, quantity=r.quantity,
+            status_title=workflow.STAGES.get(r.workflow_stage, ASSET_REQUEST_STATUSES[r.status]), name=r.name, quantity=r.quantity,
             category_id=r.category_id, category_name=categories.get(r.category_id, ""), cfo_id=r.cfo_id,
             cfo_name=cfos.get(r.cfo_id, ""), legal_entity_id=r.legal_entity_id,
             legal_entity_name=entities.get(r.legal_entity_id, ""), justification=r.justification,
@@ -465,9 +495,10 @@ def _out(db: Session, requests: list[AssetRequest], scope: Scope) -> list[Reques
                       for p in service.linked_payments(db, r)] if r.status not in ("draft", "pending", "revision", "rejected") else [],
             can_edit=scope.can_edit(r),
             can_delete=not receipts.get(r.id) and (scope.user.is_admin or
-                       (r.status in service.EDITABLE and scope.can_edit(r))),
+                       ((r.workflow_stage == "draft" if r.workflow_stage else r.status in service.EDITABLE) and scope.can_edit(r))),
             received_quantity=sum(x.quantity for x in receipts.get(r.id, [])), receipts=receipts.get(r.id, []),
-            can_receive=r.status in service.RECEIVABLE and scope.can_receive(r),
+            can_receive=r.status in service.RECEIVABLE and scope.can_receive(r) and
+                        (not r.workflow_stage or r.workflow_stage in ("ordered", "shipped", "delivered")),
         ))
     return rows
 
@@ -486,9 +517,12 @@ def _save(db: Session, req: AssetRequest, scope: Scope) -> RequestOut:
 def _run(db: Session, action):
     try:
         return action()
-    except (AssetRequestError, route.RouteError) as exc:
+    except (AssetRequestError, route.RouteError, workflow.WorkflowError) as exc:
         db.rollback()
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    except PermissionError as exc:
+        db.rollback()
+        raise HTTPException(403, detail=str(exc)) from None
 
 
 # --- эндпоинты ---
@@ -500,10 +534,12 @@ def list_requests(organization_id: int, user: CurrentUser, db: DbSession,
                   budget: Literal["within", "over"] | None = None, to_act: bool = False,
                   project_id: int | None = None, counterparty_id: int | None = None,
                   cfo_id: int | None = None, executor_id: int | None = None,
-                  search: Annotated[str, Query(max_length=255)] = ""):
+                  search: Annotated[str, Query(max_length=255)] = "", stage: str | None = None):
     """budget=over — заявки сверх бюджета (рассматриваются отдельно); to_act — ждут действия пользователя."""
     scope = Scope(db, user, organization_id)
     query = select(AssetRequest).where(AssetRequest.organization_id == organization_id)
+    if stage:
+        query = query.where(AssetRequest.workflow_stage.in_(stage.split(",")))
     for model, value, title in ((Counterparty, counterparty_id, "Поставщик"),
                                 (Cfo, cfo_id, "ЦФО"), (Executor, executor_id, "ЦФУ")):
         if value is not None:
@@ -567,7 +603,7 @@ def create_request(organization_id: int, body: RequestIn, user: CurrentUser, db:
     _need(scope, Perm.ASSET_REQUEST)
     data = _place(db, scope, organization_id, body.model_dump())
     req = AssetRequest(organization_id=organization_id, number=service.next_number(db, organization_id),
-                       created_by=user.id, **data)
+                       created_by=user.id, workflow_stage=service.NEW_REQUEST_STAGE, **data)
     db.add(req)
     db.flush()
     service.event(db, req, user, "created")
@@ -623,7 +659,7 @@ def _import_requests(organization_id: int, raw: bytes, user: User, db: Session) 
         try:
             data = _place(db, scope, organization_id, data)
             req = AssetRequest(organization_id=organization_id, number=service.next_number(db, organization_id),
-                               created_by=user.id, **data)
+                               created_by=user.id, workflow_stage=service.NEW_REQUEST_STAGE, **data)
             db.add(req)
             db.flush()
             service.validate(db, req)
@@ -650,6 +686,8 @@ def get_request(request_id: int, user: CurrentUser, db: DbSession):
 @router.put("/asset-requests/{request_id}", response_model=RequestOut)
 def update_request(request_id: int, body: RequestIn, user: CurrentUser, db: DbSession):
     req, scope = _request(db, user, request_id)
+    if req.workflow_stage is not None and req.workflow_stage != "draft":
+        raise HTTPException(422, detail="Править исходную заявку можно только в черновике")
     if not scope.can_edit(req):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Править заявку может её автор или финансовый директор")
     _status(req, *service.EDITABLE)
@@ -663,6 +701,8 @@ def update_request(request_id: int, body: RequestIn, user: CurrentUser, db: DbSe
 @router.delete("/asset-requests/{request_id}", status_code=204)
 def delete_request(request_id: int, user: CurrentUser, db: DbSession) -> Response:
     req, scope = _request(db, user, request_id)
+    if req.workflow_stage is not None and req.workflow_stage != "draft" and not user.is_admin:
+        raise HTTPException(403, detail="После подачи удалить заявку может только администратор")
     if not user.is_admin and not scope.can_edit(req):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Удалить заявку может её автор или финансовый директор")
     if not user.is_admin:
@@ -679,6 +719,9 @@ def submit_request(request_id: int, user: CurrentUser, db: DbSession):
     if not scope.can_edit(req):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Подать заявку может её автор или финансовый директор")
     _status(req, *service.EDITABLE)
+    if req.workflow_stage is not None:
+        _run(db, lambda: workflow.start(db, req, scope))
+        return _save(db, req, scope)
     details = _run(db, lambda: route.submit(db, req, user))
     service.event(db, req, user, "submitted", details)
     return _save(db, req, scope)
@@ -688,6 +731,7 @@ def submit_request(request_id: int, user: CurrentUser, db: DbSession):
 def approve_step(request_id: int, user: CurrentUser, db: DbSession, body: CommentIn | None = None):
     """Согласовать на шаге руководителя ЦФО или CEO; заявка переходит к следующему."""
     req, scope = _request(db, user, request_id)
+    _legacy(req)
     _status(req, "pending")
     if not scope.can_act(req):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Сейчас заявку согласует другой участник")
@@ -731,6 +775,7 @@ def budget_options(organization_id: int, user: CurrentUser, db: DbSession):
 def revise_request(request_id: int, body: ReasonIn, user: CurrentUser, db: DbSession):
     """Вернуть на доработку: автор правит и подаёт снова (маршрут — сначала)."""
     req, scope = _request(db, user, request_id)
+    _legacy(req)
     _status(req, "pending")
     if not scope.can_stop(req):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Вернуть заявку может тот, у кого она сейчас, "
@@ -753,6 +798,7 @@ def set_budget_mark(request_id: int, body: MarkIn, user: CurrentUser, db: DbSess
 @router.post("/asset-requests/{request_id}/recall", response_model=RequestOut)
 def recall_request(request_id: int, user: CurrentUser, db: DbSession):
     req, scope = _request(db, user, request_id)
+    _legacy(req)
     if not scope.can_edit(req):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Отозвать заявку может её автор")
     _status(req, "pending")
@@ -765,6 +811,7 @@ def recall_request(request_id: int, user: CurrentUser, db: DbSession):
 def approve_request(request_id: int, body: DecisionIn, user: CurrentUser, db: DbSession):
     """Решение финансового директора: наименование, поставщик, ответственный, вариант закупки → оплаты в календаре."""
     req, scope = _request(db, user, request_id)
+    _legacy(req)
     _need(scope, Perm.SUPERVISE)
     _run(db, lambda: service.decide(db, req, user, body.model_dump()))
     return _save(db, req, scope)
@@ -773,6 +820,7 @@ def approve_request(request_id: int, body: DecisionIn, user: CurrentUser, db: Db
 @router.post("/asset-requests/{request_id}/reject", response_model=RequestOut)
 def reject_request(request_id: int, body: ReasonIn, user: CurrentUser, db: DbSession):
     req, scope = _request(db, user, request_id)
+    _legacy(req)
     _status(req, "pending")
     if not scope.can_stop(req):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Отклонить заявку может тот, у кого она сейчас, "
@@ -787,6 +835,7 @@ def reject_request(request_id: int, body: ReasonIn, user: CurrentUser, db: DbSes
 def unapprove_request(request_id: int, user: CurrentUser, db: DbSession):
     """Вернуть на решение: оплаты убираются из календаря (если ещё ничего не оплачено)."""
     req, scope = _request(db, user, request_id)
+    _legacy(req)
     _need(scope, Perm.SUPERVISE)
     _status(req, "approved")
     _run(db, lambda: service.remove_payments(db, req))
@@ -800,6 +849,7 @@ def unapprove_request(request_id: int, user: CurrentUser, db: DbSession):
 def cancel_request(request_id: int, body: ReasonIn, user: CurrentUser, db: DbSession):
     """Отменить закупку (поставщик не поставит, передумали): оплаты убираются, если ещё ничего не оплачено."""
     req, scope = _request(db, user, request_id)
+    _legacy(req)
     _need(scope, Perm.SUPERVISE)
     _status(req, "pending", "approved", "ordered", "shipped", "delivered")
     _run(db, lambda: service.remove_payments(db, req))
@@ -845,6 +895,7 @@ def _step_titles(db: Session, steps: list[str]) -> list[RouteStepOut]:
 @router.get("/asset-requests/{request_id}/status-options", response_model=StatusOptionsOut)
 def status_options(request_id: int, user: CurrentUser, db: DbSession):
     req, scope = _request(db, user, request_id)
+    _legacy(req)
     _need(scope, Perm.SUPERVISE)
     note, steps = "", []
     try:
@@ -863,6 +914,7 @@ def set_status(request_id: int, body: StatusIn, user: CurrentUser, db: DbSession
     действий: уход из решения убирает оплаты (если ничего не оплачено), переход к решению без решения ФД невозможен,
     «на согласовании» — маршрут заново и выбранный шаг; статусы приёмки меняются только приёмкой."""
     req, scope = _request(db, user, request_id)
+    _legacy(req)
     _need(scope, Perm.SUPERVISE)
     before, target = req.status, body.status
     if target == before and target != "pending":
@@ -926,6 +978,7 @@ def fill_lease(request_id: int, body: LeaseIn, user: CurrentUser, db: DbSession)
     from app.models import Contract, Currency
 
     req, scope = _request(db, user, request_id)
+    _legacy(req)
     _need(scope, Perm.SUPERVISE)
     contract_id = body.contract_id
     if contract_id is None:
@@ -962,6 +1015,7 @@ def _lease(db: Session, req: AssetRequest, user: User, contract_id: int, body: L
 def remove_lease(request_id: int, user: CurrentUser, db: DbSession):
     """Снять сведения о лизинге (ошиблись договором): заявка снова «ждём договор лизинга»."""
     req, scope = _request(db, user, request_id)
+    _legacy(req)
     _need(scope, Perm.SUPERVISE)
     if req.purchase_kind != "leasing" or req.periodic_id is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Лизинг по заявке не заполнен")
@@ -981,9 +1035,13 @@ def remove_lease(request_id: int, user: CurrentUser, db: DbSession):
 def set_delivery(request_id: int, body: DeliveryIn, user: CurrentUser, db: DbSession):
     """Статус поставки: заказано → отгружено → доставлено (оператор АХО, бухгалтер, финансовый директор, ЦФУ закупки)."""
     req, scope = _request(db, user, request_id)
+    if req.workflow_stage is not None and req.workflow_stage not in ("ordered", "shipped", "delivered"):
+        raise HTTPException(422, detail="Сначала требуется согласование договора юридической службой")
     if not scope.can_delivery(req):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
     _run(db, lambda: service.set_delivery(db, req, user, body.status, body.on, body.expected_on))
+    if req.workflow_stage is not None:
+        req.workflow_stage = req.status
     return _save(db, req, scope)
 
 
@@ -1007,6 +1065,8 @@ def receive(request_id: int, body: ReceiveIn, user: CurrentUser, db: DbSession):
     if not scope.can_receive(req):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
     _run(db, lambda: service.receive(db, req, user, **body.model_dump()))
+    if req.workflow_stage is not None:
+        req.workflow_stage = req.status
     return _save(db, req, scope)
 
 
@@ -1023,6 +1083,8 @@ def undo_receipt(receipt_id: int, user: CurrentUser, db: DbSession):
     receipt, req, scope = _receipt(db, user, receipt_id)
     _need(scope, Perm.ASSETS_EDIT)
     _run(db, lambda: service.undo_receipt(db, receipt, user))
+    if req.workflow_stage is not None:
+        req.workflow_stage = req.status
     return _save(db, req, scope)
 
 
