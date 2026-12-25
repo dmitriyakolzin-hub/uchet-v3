@@ -141,19 +141,28 @@ def create_payments(db: Session, req: AssetRequest, user: User) -> None:
     title = req.model_name or req.name
     if req.purchase_kind == "leasing":
         return
-    pay = PaymentRequest(
-        organization_id=req.organization_id, number=payments.next_number(db, req.organization_id), direction="out",
-        pay_date=req.pay_date, legal_entity_id=req.legal_entity_id, bank_account_id=req.bank_account_id,
-        counterparty_id=req.counterparty_id, contract_id=req.contract_id, article_id=article_id, cfo_id=req.cfo_id,
-        amount=total(req), status="approved", source="asset", initiator="finance", route=["fd"], step=1,
-        approved_by=user.id, approved_at=dt.datetime.now(dt.UTC), created_by=user.id, asset_request_id=req.id,
-        project_id=req.project_id if req.cost_kind == "invest" else None,
-        description=(f"{PURCHASE_KINDS[req.purchase_kind]}: {title} × {req.quantity} "
-                     f"(заявка на имущество № {req.number})")[:2000])
-    db.add(pay)
-    db.flush()
-    approval.event(db, pay, user, "created", f"решение по заявке на имущество № {req.number}")
-    approval.event(db, pay, user, "approved", "решение финансового директора", "fd")
+    from app.services import asset_payment_plan
+    plans = asset_payment_plan.rows(db, req) if req.workflow_stage else []
+    if req.workflow_stage and not plans:
+        plans = asset_payment_plan.save(db, req, None, user)
+    for plan in plans or [None]:
+        if plan is not None and plan.payment_request_id is not None:
+            continue
+        pay = PaymentRequest(
+            organization_id=req.organization_id, number=payments.next_number(db, req.organization_id), direction="out",
+            pay_date=plan.pay_date if plan else req.pay_date, legal_entity_id=req.legal_entity_id, bank_account_id=req.bank_account_id,
+            counterparty_id=req.counterparty_id, contract_id=req.contract_id, article_id=article_id, cfo_id=req.cfo_id,
+            amount=plan.amount if plan else total(req), status="approved", source="asset", initiator="finance", route=["fd"], step=1,
+            approved_by=user.id, approved_at=dt.datetime.now(dt.UTC), created_by=user.id, asset_request_id=req.id,
+            project_id=req.project_id if req.cost_kind == "invest" else None,
+            description=(f"{PURCHASE_KINDS[req.purchase_kind]}: {title} × {req.quantity} "
+                         f"(заявка на имущество № {req.number})")[:2000])
+        db.add(pay)
+        db.flush()
+        if plan is not None:
+            plan.payment_request_id = pay.id
+        approval.event(db, pay, user, "created", f"решение по заявке на имущество № {req.number}")
+        approval.event(db, pay, user, "approved", "решение финансового директора", "fd")
 
 
 def remove_payments(db: Session, req: AssetRequest) -> None:

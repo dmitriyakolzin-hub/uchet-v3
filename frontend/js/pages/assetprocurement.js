@@ -9,6 +9,14 @@ export const PROCUREMENT_STAGES = [
   ["legal_review", "Согласование договора — ЦФУ 2.5"], ["ordered", "Заказано"], ["shipped", "Отгружено"],
   ["delivered", "Доставлено"], ["waiting", "Ожидание"], ["received", "Принято"], ["trash", "Корзина"], ["rejected", "Отказ"],
 ];
+export const PROCUREMENT_COLUMNS = [
+  ["draft", "Черновики"], ["ceo", "Решение и утверждение CEO"], ["selection", "Подбор и мониторинг"],
+  ["funding", "Финансирование и согласование договора"], ["ordered", "Заказано"], ["shipped", "Отгружено"],
+  ["delivered", "Доставлено"], ["waiting", "Ожидание"], ["received", "Принято"], ["trash", "Корзина"], ["rejected", "Отказ"],
+];
+export const columnStages = key => key === "ceo" ? ["ceo_review", "offer_review"] : key === "funding" ? ["financing", "legal_review"] : [key];
+export const procurementColumn = stage => stage === "ceo_review" || stage === "offer_review" ? "ceo" :
+  stage === "financing" || stage === "legal_review" ? "funding" : stage;
 const options = (rows, label, empty = "— выберите —") => [["", empty], ...rows.map(x => [String(x.id), label(x)])];
 const id = value => value ? Number(value) : null;
 
@@ -18,6 +26,7 @@ export function procurementUI(ctx, reload) {
   function actions(r) {
     const p = r.workflow_permissions, s = r.workflow_stage;
     const list = [["wf-details", "Предложения и договоры…"]];
+    if (p.cfo && !["trash","rejected"].includes(s)) list.push(["wf-planning", "Срок поставки и план оплат…"]);
     if (["ceo_review", "waiting", "trash", "rejected"].includes(s) && p.ceo) list.push(["wf-ceo", "Решение CEO…"]);
     if (s === "selection" && p.buyer) list.push(["wf-offer", "+ Вариант закупки…"], ["wf-submit", "Передать варианты CEO"]);
     if (s === "offer_review" && p.ceo) list.push(["wf-review", "Рассмотреть варианты…"]);
@@ -25,10 +34,20 @@ export function procurementUI(ctx, reload) {
     if (s === "legal_review" && p.legal) list.push(["wf-legal", "Согласовать договор…"], ["wf-hold", "Вернуть договор / ожидание…"]);
     return list;
   }
-  function run(r, action) {
-    Promise.resolve(execute(r, action)).catch(e => toast(e.message, "error"));
+  function run(r, action, defaults={}) {
+    Promise.resolve(execute(r, action, defaults)).catch(e => toast(e.message, "error"));
   }
-  async function execute(r, action) {
+  async function execute(r, action, defaults) {
+    if (action === "wf-planning") {
+      const data = await api.get(endpoint(r));
+      const plan = paymentEditor(data.payment_plan);
+      return openForm({title:`Сроки и оплаты: заявка № ${r.number}`, fields:[
+        {name:"expected_on",label:"Плановый срок поставки",type:"date"}],values:r,
+        extra:r.price && r.purchase_kind!=="leasing" ? plan.element : el("p",{class:"muted"},
+          r.purchase_kind==="leasing"?"Оплаты лизинга задаются графиком договора":"График оплат заполняется CFO при подтверждении стоимости и финансирования"),
+        submitText:"Сохранить план",onSubmit:v=>post(r,"planning",{...v,expected_on:v.expected_on||null,
+          payment_plan:r.purchase_kind === "leasing" || !r.price ? null : plan.value()})});
+    }
     if (action === "wf-submit") return post(r, "submit-offers");
     if (action === "wf-offer") return addOffer(r);
     if (action === "wf-finance") return finance(r);
@@ -44,7 +63,7 @@ export function procurementUI(ctx, reload) {
         {name: "employee_id", label: "Ответственный за закупку", type: "select",
           options: options(ctx.ref().employees, x => x.full_name)},
         {name: "comment", label: "Комментарий / причина ожидания или отказа", type: "textarea"}],
-        values: {employee_id: String(r.procurement_employee_id ?? "")}, submitText: "Сохранить решение",
+        values: {decision:defaults.decision,employee_id: String(r.procurement_employee_id ?? "")}, submitText: "Сохранить решение",
         onSubmit: v => post(r, "ceo", {...v, employee_id: id(v.employee_id)})});
     }
     if (action === "wf-review") {
@@ -54,19 +73,37 @@ export function procurementUI(ctx, reload) {
           o => `${o.supplier_name}: ${o.model_name} — ${money(o.total)} ₽`)},
         {name: "decision", label: "Решение", type: "select", options: [["approve", "Утвердить вариант → CFO"],
           ["selection", "Отклонить вариант и продолжить подбор"], ["waiting", "Ожидание"], ["rejected", "Отказ"], ["trash", "В корзину"]]},
-        {name: "comment", label: "Комментарий / причина", type: "textarea"}], submitText: "Сохранить решение",
+        {name: "comment", label: "Комментарий / причина", type: "textarea"}], values:defaults, submitText: "Сохранить решение",
         onSubmit: v => post(r, "review-offer", {...v, offer_id: id(v.offer_id)})});
     }
     if (action === "wf-hold") return openForm({title: `Решение по заявке № ${r.number}`, fields: [
       {name: "decision", label: "Решение", type: "select", options: [
         ...(r.workflow_stage === "legal_review" ? [["financing", "Вернуть CFO на исправление договора"]] : []),
         ["waiting", "Ожидание"], ["rejected", "Отказ"]]},
-      {name: "comment", label: "Причина", type: "textarea", required: true}], submitText: "Сохранить", onSubmit: v => post(r, "hold", v)});
+      {name: "comment", label: "Причина", type: "textarea", required: true}], values:defaults, submitText: "Сохранить", onSubmit: v => post(r, "hold", v)});
   }
 
   function fileInput() {
     return el("input", {type: "file", multiple: true, accept: ".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png",
       "aria-label": "Файлы коммерческого предложения"});
+  }
+  function paymentEditor(initial = []) {
+    const body = el("tbody");
+    const add = row => {
+      const date=el("input",{type:"date",disabled:row.locked,"aria-label":"Плановая дата оплаты",value:row.pay_date||""});
+      const amount=el("input",{type:"text",disabled:row.locked,inputmode:"decimal","aria-label":"Сумма плановой оплаты",value:row.amount||""});
+      const comment=el("input",{type:"text","aria-label":"Назначение части оплаты",value:row.comment||""});
+      const tr=el("tr",{"data-plan-id":row.id||""},el("td",{},date),el("td",{},amount),el("td",{},comment));
+      tr.append(el("td",{},row.locked?el("small",{},row.status==="paid"?"Оплачено":"Отправлено в банк"):el("button",{type:"button",class:"secondary",onclick:()=>tr.remove(),"aria-label":"Убрать дату оплаты"},"×")));
+      body.append(tr);
+    };
+    initial.forEach(add);
+    return {element:el("section",{class:"payment-plan-editor"},el("h3",{},"План оплат по датам"),
+      el("p",{class:"muted small"},"Каждая строка — отдельная сумма и дата в платёжном календаре. Итог должен совпадать со стоимостью заявки. Лизинг — по графику договора."),
+      el("table",{class:"recon"},el("thead",{},el("tr",{},...["Плановая дата","Сумма, ₽","Назначение",""] .map(x=>el("th",{},x)))),body),
+      el("button",{type:"button",class:"secondary",onclick:()=>add({})},"+ Дата оплаты")),
+      value:()=>[...body.children].map(tr=>({id:id(tr.dataset.planId),pay_date:tr.querySelector('input[type="date"]').value,
+        amount:parseNumber(tr.querySelectorAll("input")[1].value),comment:tr.querySelectorAll("input")[2].value}))};
   }
   async function uploadFiles(r, files, kind, offerId = null) {
     for (const file of files) {
@@ -103,6 +140,7 @@ export function procurementUI(ctx, reload) {
     const cp = String(selected?.counterparty_id ?? r.counterparty_id ?? "");
     const kind = r.purchase_kind || "prepay";
     const contractFiles = fileInput(); contractFiles.setAttribute("aria-label", "Файлы договора");
+    const plan = paymentEditor(data.payment_plan);
     const dialog = openForm({title: `Источники финансирования и договоры: № ${r.number}`, fields: [
       {name: "funding_source", label: "Источник финансирования", type: "textarea", required: true,
         placeholder: "Собственные средства, кредит, заём, лизинг; банк / контрагент и условия"},
@@ -111,7 +149,7 @@ export function procurementUI(ctx, reload) {
       {name: "purchase_kind", label: "Вариант оплаты", type: "select", options: [["prepay", "Предоплата"], ["deferral", "Отсрочка"], ["leasing", "Лизинг"]]},
       {name: "contract_id", label: "Договор", type: "select", required: true, options: contracts(cp, le, kind)},
       {name: "employee_id", label: "МОЛ после получения имущества", type: "select", options: options(ref.employees, e => e.full_name)},
-      {name: "pay_date", label: "Дата оплаты / первого платежа", type: "date", required: true},
+      {name: "pay_date", label: "Плановая дата оплаты / первого платежа (если без разбивки)", type: "date"},
       {name: "bank_account_id", label: "Расчётный счёт", type: "select", options: banks(le)},
       {name: "article_id", label: "Статья ДДС", type: "select", options: options(ref.leafArticles.filter(a => a.is_active && a.is_cash_flow && a.cash_flow_direction === "outflow" && !a.is_transfer), a => a.display_name || a.name)},
       {name: "lease_payment", label: "Ежемесячный платёж лизинга, ₽"},
@@ -121,7 +159,7 @@ export function procurementUI(ctx, reload) {
         contract_id: String(r.contract_id ?? ""), employee_id: String(r.employee_id ?? ""),
         bank_account_id: String(r.bank_account_id ?? ""), article_id: String(r.article_id ?? "")},
       extra: el("div", {}, el("p", {}, selected ? `CEO утвердил: ${selected.supplier_name}, ${selected.model_name}; ${money(selected.total)} ₽`
-        : "Перенесено прежнее решение о закупке. Платежи сохраняются."), el("label", {}, "Файлы договора", contractFiles)),
+        : "Перенесено прежнее решение о закупке. Платежи сохраняются."), plan.element, el("label", {}, "Файлы договора", contractFiles)),
       submitText: "Передать юридической службе", onSubmit: async v => {
         await uploadFiles(r, [...contractFiles.files], "contract");
         await post(r, "finance", {funding_source: v.funding_source, legal_entity_id: Number(v.legal_entity_id),
@@ -129,7 +167,8 @@ export function procurementUI(ctx, reload) {
           model_name: selected?.model_name || r.model_name || r.name, price: selected?.unit_price || r.price || null,
           purchase_kind: v.purchase_kind, pay_date: v.pay_date || null, bank_account_id: id(v.bank_account_id),
           article_id: id(v.article_id), lease_payment: v.lease_payment ? parseNumber(v.lease_payment) : null,
-          lease_months: id(v.lease_months), expected_on: v.expected_on || null});
+          lease_months: id(v.lease_months), expected_on: v.expected_on || null,
+          payment_plan: v.purchase_kind === "leasing" ? null : plan.value().length ? plan.value() : null});
       }});
     const form = dialog.querySelector("form");
     const refill = () => {
@@ -167,9 +206,37 @@ export function procurementUI(ctx, reload) {
         o.comment ? el("p",{},o.comment) : "", files(o.id,"offer"))),
       !d.offers.length ? el("p",{class:"muted"},"Варианты ещё не добавлены") : "",
       el("h3",{},"Финансирование и договор"), el("p",{},d.funding_source || "Источник не указан"), files(null,"contract"),
+      d.payment_plan.length ? el("section",{},el("h3",{},"Плановые оплаты"),...d.payment_plan.map(p=>el("p",{},
+        `${p.status==="paid"?"Оплачено · ":"План · "}${p.pay_date.split("-").reverse().join(".")} — ${money(p.amount)} ₽${p.comment ? ` · ${p.comment}` : ""}`))) : "",
       d.offer_approved_at ? el("p",{},`Вариант утверждён CEO: ${d.offer_approved_by}, ${new Date(d.offer_approved_at).toLocaleString("ru-RU")}`) : "",
       d.financing_at ? el("p",{},`Финансирование подтвердил CFO: ${d.financing_by}, ${new Date(d.financing_at).toLocaleString("ru-RU")}`) : "",
       d.legal_at ? el("p",{class:"legal-stamp"},`ДОГОВОР СОГЛАСОВАН: ${d.legal_by}, ${new Date(d.legal_at).toLocaleString("ru-RU")}. ${d.legal_comment}`) : "");
   }
-  return {actions, run, panel};
+  function allocate() {
+    let found=null;
+    const box=el("div");
+    const error=el("p",{class:"error"});
+    const form=openForm({title:"Распределить общий банковский платёж",fields:[
+      {name:"operation_number",label:"Номер операции в журнале",type:"number",required:true}],
+      extra:el("section",{},el("p",{class:"muted"},"Выберите уже проведённый банковский платёж и укажите сумму по каждой заявке. Новых проводок и банковских переводов не создаётся."),
+        el("button",{type:"button",class:"secondary",onclick:async()=>{
+          error.textContent="";found=null;box.replaceChildren();
+          try{const number=form.querySelector('[name="operation_number"]').value;
+            found=await api.get(`/api/organizations/${ctx.org().id}/asset-payment-allocation?operation_number=${encodeURIComponent(number)}`);
+            box.append(el("p",{},`${found.paid_on}: ${found.description}`),el("strong",{},
+              `Платёж ${money(found.amount)} ₽ · Уже распределено ${money(found.allocated)} ₽ · Остаток ${money(found.remaining)} ₽`));
+            for(const p of found.plans)box.append(el("label",{class:"allocation-row"},
+              el("span",{},`№ ${p.request_number} · ${p.name} · план ${p.pay_date} · ${money(p.amount)} ₽`),
+              el("input",{type:"text",inputmode:"decimal","data-plan-id":p.plan_id,"aria-label":`Сумма по заявке ${p.request_number}, строка ${p.plan_id}`,placeholder:"Сумма к распределению"})));
+            if(!found.plans.length)box.append(el("p",{},"Подходящих неоплаченных строк графика нет"));
+          }catch(e){error.textContent=e.message;}
+        }},"Найти платёж"),error,box),submitText:"Сохранить распределение",onSubmit:async v=>{
+          if(!found || String(found.operation_number)!==v.operation_number)throw Error("Сначала найдите указанный платёж");
+          const parts=[...box.querySelectorAll("input[data-plan-id]")].filter(x=>x.value.trim()).map(x=>({plan_id:Number(x.dataset.planId),amount:parseNumber(x.value)}));
+          if(!parts.length)throw Error("Укажите суммы распределения хотя бы для одной заявки");
+          const result=await api.post(`/api/organizations/${ctx.org().id}/asset-payment-allocation`,{operation_number:Number(v.operation_number),parts});
+          await reload();toast(`Распределено ${money(result.allocated)} ₽. Остаток платежа ${money(result.remaining)} ₽`);
+        }});
+  }
+  return {actions, run, panel, allocate};
 }

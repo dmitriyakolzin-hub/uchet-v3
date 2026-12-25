@@ -182,3 +182,6 @@ def test_migration_preserves_order_and_paid_request(client, procurement, db):
     assert migrated.offer_approved_by is None  # не приписываем прежнее решение CEO
     assert (preserved.status, str(preserved.amount), preserved.asset_request_id) == ("paid", "140.70", request_id)
     assert db.get(PaymentRequestFile, file_id).data == b"%PDF"
+    from app.models.asset import AssetRequestPaymentPlan
+    plan = db.scalar(select(AssetRequestPaymentPlan).where(AssetRequestPaymentPlan.payment_request_id == pay_id))
+    assert plan.request_id == request_id and str(plan.amount) == "140.70"

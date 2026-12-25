@@ -1,4 +1,5 @@
 """Действия канбана имущества и файлы коммерческих предложений / договоров."""
+import datetime as dt
 from decimal import Decimal
 from pathlib import PurePosixPath
 from typing import Annotated, Literal
@@ -8,11 +9,12 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select
 
-from app.api.asset_requests import DecisionIn, FILE_TYPES, MAX_FILE_BYTES, _request, _run, _save
+from app.api.asset_requests import DecisionIn, FILE_TYPES, MAX_FILE_BYTES, Scope, _request, _run, _save
 from app.api.deps import CurrentUser, DbSession
-from app.models import User
-from app.models.asset import AssetRequestDocument, AssetRequestOffer
-from app.services import asset_procurement as flow, asset_requests as assets
+from app.models import AssetRequest, PaymentRequest, User
+from app.models.asset import AssetRequestDocument, AssetRequestOffer, AssetRequestPaymentPlan
+from app.services import asset_procurement as flow, asset_requests as assets, asset_payment_plan
+from app.services import asset_bank_allocation
 
 router = APIRouter(prefix="/api", tags=["Имущество"])
 Text = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
@@ -42,8 +44,21 @@ class ReviewIn(BaseModel):
     comment: Reason = ""
 
 
+class PlanIn(BaseModel):
+    id: int | None = None
+    pay_date: dt.date
+    amount: Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=2)]
+    comment: Reason = ""
+
+
+class PlanningIn(BaseModel):
+    expected_on: dt.date | None = None
+    payment_plan: Annotated[list[PlanIn], Field(max_length=120)] | None = None
+
+
 class FinanceIn(DecisionIn):
     funding_source: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+    payment_plan: Annotated[list[PlanIn], Field(max_length=120)] | None = None
 
 
 class HoldIn(BaseModel):
@@ -53,6 +68,50 @@ class HoldIn(BaseModel):
 
 class CommentIn(BaseModel):
     comment: Text = ""
+
+
+class AllocationPart(BaseModel):
+    plan_id: int
+    amount: Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=2)]
+
+
+class AllocationIn(BaseModel):
+    operation_number: Annotated[int, Field(gt=0)]
+    parts: Annotated[list[AllocationPart], Field(min_length=1, max_length=120)]
+
+
+def finance_scope(db, user, org_id):
+    scope = Scope(db, user, org_id)
+    from app.core.permissions import Perm
+    if Perm.SUPERVISE not in scope.perms:
+        raise HTTPException(403, detail="Распределение платежа выполняет CFO")
+    return scope
+
+
+@router.get("/organizations/{org_id}/asset-payment-allocation")
+def allocation_preview(org_id: int, operation_number: int, user: CurrentUser, db: DbSession):
+    finance_scope(db, user, org_id)
+    op, amount, used, cps, projects, banks = _run(db, lambda: asset_bank_allocation.bank_payment(db, org_id, operation_number))
+    rows = db.execute(select(AssetRequestPaymentPlan, PaymentRequest, AssetRequest)
+        .join(PaymentRequest, PaymentRequest.id == AssetRequestPaymentPlan.payment_request_id)
+        .join(AssetRequest, AssetRequest.id == AssetRequestPaymentPlan.request_id)
+        .where(AssetRequest.organization_id == org_id, PaymentRequest.status == "approved",
+               PaymentRequest.legal_entity_id == op.legal_entity_id, PaymentRequest.counterparty_id.in_(cps))
+        .order_by(AssetRequest.number, AssetRequestPaymentPlan.pay_date)).all()
+    return {"operation_number":op.number,"paid_on":op.op_date,"description":op.description,
+        "amount":str(amount),"allocated":str(used),"remaining":str(amount-used),
+        "plans":[{"plan_id":p.id,"request_id":r.id,"request_number":r.number,"name":r.name,
+                  "pay_date":p.pay_date,"amount":str(p.amount),"project_id":r.project_id} for p,pay,r in rows
+                 if (not projects or r.project_id in projects) and (not pay.bank_account_id or pay.bank_account_id in banks)]}
+
+
+@router.post("/organizations/{org_id}/asset-payment-allocation")
+def allocation(org_id: int, body: AllocationIn, user: CurrentUser, db: DbSession):
+    finance_scope(db, user, org_id)
+    result = _run(db, lambda: asset_bank_allocation.allocate(db, org_id, user, body.operation_number,
+                                                           [p.model_dump() for p in body.parts]))
+    db.commit()
+    return result
 
 
 def locked(db, user, request_id):
@@ -76,6 +135,7 @@ def detail(request_id: int, user: CurrentUser, db: DbSession):
         u = db.get(User, user_id) if user_id else None
         return (u.full_name or u.login) if u else ""
     return {"stage": req.workflow_stage, "stages": flow.STAGES, "resume_stage": req.resume_stage,
+        "payment_plan": asset_payment_plan.view(db,req),
         "permissions": flow.permissions(scope, req), "funding_source": req.funding_source,
         "legal_by": person(req.legal_approved_by), "legal_at": req.legal_approved_at,
         "legal_comment": req.legal_comment, "financing_by": person(req.financing_by),
@@ -132,6 +192,26 @@ def hold(request_id: int, body: HoldIn, user: CurrentUser, db: DbSession):
     if req.workflow_stage == "financing" and body.decision == "financing":
         raise HTTPException(422, detail="Выберите ожидание или отказ")
     _run(db, lambda: flow.hold(db, req, scope, body.decision, body.comment))
+    return _save(db, req, scope)
+
+
+@router.post("/asset-requests/{request_id}/workflow/planning")
+def planning(request_id: int, body: PlanningIn, user: CurrentUser, db: DbSession):
+    req, scope = locked(db, user, request_id)
+    if not flow.permissions(scope, req)["cfo"]:
+        raise HTTPException(403, detail="План оплат изменяет CFO")
+    if req.workflow_stage in ("trash", "rejected"):
+        raise HTTPException(422, detail="Сначала верните заявку в работу")
+    def save():
+        req.expected_on = body.expected_on
+        if body.payment_plan is not None:
+            if req.price is None:
+                raise flow.WorkflowError("Сначала утвердите стоимость и финансирование")
+            asset_payment_plan.save(db, req, [p.model_dump() for p in body.payment_plan], user)
+            if req.workflow_stage in ("ordered", "shipped", "delivered", "received"):
+                assets.create_payments(db, req, user)
+        assets.event(db, req, user, "planning", "Уточнены срок поставки и план оплат")
+    _run(db, save)
     return _save(db, req, scope)
 
 
