@@ -7,11 +7,11 @@ import { openManualStatus } from "../manualstatus.js";
 import { el, instruction, openForm, toast } from "../ui.js";
 import { projectFields, projectValue, wireProjectFields } from "../investprojects.js";
 import { loadReferences } from "./journal.js";
-import { procurementUI, PROCUREMENT_STAGES } from "./assetprocurement.js";
+import { procurementUI, PROCUREMENT_COLUMNS, columnStages, procurementColumn } from "./assetprocurement.js";
 
 // «to_act» — ждут моего решения, «over» — сверх бюджета (рассматриваются отдельно)
 const STATUS_FILTER = [["", "Все"], ["to_act", "Ждут моего действия"], ["over", "Сверх бюджета"],
-  ...PROCUREMENT_STAGES.map(([key,title]) => [`stage:${key}`,title])];
+  ...PROCUREMENT_COLUMNS.map(([key,title]) => [`stage:${key}`,title])];
 const KINDS = [["prepay", "Предоплата"], ["deferral", "Отсрочка"], ["leasing", "Лизинг"]];
 const COST_KINDS = [["", "— выберите —"], ["invest", "Инвестиционная (капвложение)"], ["opex", "Операционная (расход)"]];
 const OPEN = ["pending", "approved", "ordered", "shipped", "delivered"];
@@ -23,6 +23,7 @@ const ACTIONS = { created: "создал(а)", edited: "изменил(а)", sub
   status: "сменил(а) статус вручную:",
   workflow: "изменил(а) этап", buyer_assigned: "назначил(а) ответственного за закупку",
   offer_added: "добавил(а) вариант закупки", workflow_migrated: "перевёл(а) заявку на новый маршрут",
+  planning: "уточнил(а) срок поставки и график оплат", payment_allocated: "распределил(а) общий платёж",
   delivery: "отметил(а) поставку", received: "принял(а)", receipt_undone: "отменил(а) приёмку",
   file: "приложил(а) файл", file_removed: "убрал(а) файл" };
 const idOrNull = (v) => (v ? Number(v) : null);
@@ -37,6 +38,8 @@ export function assetRequestsTab(box, ctx) {
   let searchTimer;
   let viewMode = "kanban";
   let showClosed = false;
+  let dragged = null;
+  let boardScroll = 0;
   const filters = { search: "", counterparty_id: "", cfo_id: "", executor_id: "" };
   const filterSelects = new Map();
   const knownOptions = { counterparty_id: new Map(), cfo_id: new Map(), executor_id: new Map() };
@@ -73,7 +76,10 @@ export function assetRequestsTab(box, ctx) {
     const mineBox = el("input", { type: "checkbox", checked: mine, "aria-label": "Мои заявки" });
     mineBox.addEventListener("change", () => { mine = mineBox.checked; load(); });
     box.replaceChildren(
-      instruction("Канбан закупки имущества: руководитель ЦФО или ЦФУ создаёт заявку и передаёт CEO. "
+      instruction("Карточки можно перетаскивать мышью между доступными колонками: перенос открывает нужное решение или форму. "
+        + "Для прокрутки всей ленты используйте стрелки слева / справа. CEO сначала направляет заявку в подбор, "
+        + "а после подбора утверждает вариант в той же общей колонке CEO. "
+        + "Канбан закупки имущества: руководитель ЦФО или ЦФУ создаёт заявку и передаёт CEO. "
         + "CEO направляет в подбор, ожидание или корзину и назначает ответственного сотрудника за закупку. "
         + "Ответственный собирает варианты и файлы коммерческих предложений; CEO утверждает вариант. "
         + "CFO указывает источник финансирования и договор; юридическая служба ЦФУ 2.5 согласовывает договор. "
@@ -84,6 +90,7 @@ export function assetRequestsTab(box, ctx) {
       el("div", { class: "filters" },
         can("asset_request") ? el("button", { type: "button", onclick: () => editRequest(null) }, "+ Заявка на имущество") : "",
         ...(can("asset_request") ? excelButtons() : []),
+        can("supervise") ? el("button",{type:"button",class:"secondary",onclick:()=>procurement.allocate()},"Распределить общий платёж…") : "",
         el("label", { class: "inline" }, "Статус ", status),
         el("label", { class: "check" }, mineBox, " Мои"),
         el("button", {type:"button", class: viewMode === "kanban" ? "" : "secondary", onclick:()=>{viewMode="kanban";render();load();}},"Канбан"),
@@ -160,7 +167,7 @@ export function assetRequestsTab(box, ctx) {
     const version = ++loadVersion;
     const orgId = ctx.org().id;
     const p = new URLSearchParams();
-    if (filter.startsWith("stage:")) p.set("stage", filter.slice(6));
+    if (filter.startsWith("stage:")) p.set("stage", columnStages(filter.slice(6)).join(","));
     else if (filter === "to_act") p.set("to_act", "true");
     else if (filter === "over") p.set("budget", "over");
     else if (filter) p.set("status", filter);
@@ -208,26 +215,69 @@ export function assetRequestsTab(box, ctx) {
 
   function renderKanban(rows) {
     const closed = new Set(["received","trash","rejected"]);
-    const columns = PROCUREMENT_STAGES.filter(([key]) => showClosed || !closed.has(key) || filter === `stage:${key}`);
-    const board = el("div", {class:"asset-kanban", "aria-label":"Канбан заявок на имущество"});
+    const columns = PROCUREMENT_COLUMNS.filter(([key]) => showClosed || !closed.has(key) || filter === `stage:${key}`);
+    boardScroll = listBox.querySelector(".asset-kanban")?.scrollLeft ?? boardScroll;
+    const board = el("div", {class:"asset-kanban",tabindex:"0", "aria-label":"Канбан заявок на имущество"});
+    const dropAction = (r,key) => {
+      const s=r.workflow_stage,p=r.workflow_permissions||{};
+      if (key===procurementColumn(s)) return null;
+      if(s==="draft" && key==="ceo" && r.can_edit) return ["submit"];
+      if(s==="ceo_review" && key==="selection" && p.ceo) return ["wf-ceo","selection"];
+      if(s==="selection" && key==="ceo" && p.buyer) return ["wf-submit"];
+      if(s==="offer_review" && key==="funding" && p.ceo) return ["wf-review","approve"];
+      if(s==="offer_review" && key==="selection" && p.ceo) return ["wf-review","selection"];
+      if(s==="financing" && key==="ordered" && p.cfo) return ["wf-finance"];
+      if(s==="legal_review" && key==="ordered" && p.legal) return ["wf-legal"];
+      if(["waiting","rejected","trash"].includes(key)) {
+        if(s==="ceo_review" && p.ceo) return ["wf-ceo",key];
+        if(s==="offer_review" && p.ceo) return ["wf-review",key];
+        if(["financing","legal_review"].includes(s) && (s==="financing" ? p.cfo : p.legal) && key!=="trash") return ["wf-hold",key];
+      }
+      if(["waiting","trash","rejected"].includes(s) && p.ceo && key==="selection") return ["wf-ceo","selection"];
+      if(s==="ordered" && key==="shipped" && r.can_delivery) return ["shipped"];
+      if(["ordered","shipped"].includes(s) && key==="delivered" && r.can_delivery) return ["delivered"];
+      if(["ordered","shipped","delivered"].includes(s) && key==="received" && r.can_receive) return ["receive"];
+      return null;
+    };
     for (const [key,title] of columns) {
-      const group = rows.filter(r => (r.workflow_stage || r.status) === key);
-      board.append(el("section", {class:`kanban-column stage-${key}`, "aria-label": title},
+      const group = rows.filter(r => procurementColumn(r.workflow_stage || r.status) === key);
+      const column=el("section", {class:`kanban-column stage-${key}`, "aria-label": title,
+        ondragover:e=>{if(dragged && dropAction(dragged,key)){e.preventDefault();e.dataTransfer.dropEffect="move";e.currentTarget.classList.add("drop-target");}},
+        ondragleave:e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.classList.remove("drop-target");},
+        ondrop:e=>{e.preventDefault();e.currentTarget.classList.remove("drop-target");const r=dragged;dragged=null;const a=r&&dropAction(r,key);
+          if(!a)return; if(a[0].startsWith("wf-"))procurement.run(r,a[0],{decision:a[1]});else run(r,a[0]);}},
         el("h2",{},title,el("span",{class:"kanban-count"},String(group.length))),
-        ...group.map(r => el("article",{class:"kanban-card","data-number":r.number},
+        ...group.map(r => el("article",{class:"kanban-card","data-number":r.number,draggable:"true",
+          ondragstart:e=>{dragged=r;e.dataTransfer.setData("text/plain",String(r.id));e.dataTransfer.effectAllowed="move";
+            for(const c of board.children)c.classList.toggle("drop-available",Boolean(dropAction(r,c.dataset.column)));},
+          ondragend:()=>{dragged=null;for(const c of board.children)c.classList.remove("drop-available","drop-target");}},
           el("div",{class:"kanban-meta"},`№ ${r.number} · ${ruDate(r.created_at.slice(0,10))}`),
+          ["ceo","funding"].includes(key) ? el("span",{class:"badge"},r.workflow_stage==="ceo_review" ? "Направление в подбор" :
+            r.workflow_stage==="offer_review" ? "Утверждение варианта" : r.workflow_stage==="financing" ? "Решение CFO" : "Ожидает юристов ЦФУ 2.5") : "",
           el("button",{type:"button",class:"kanban-title",onclick:()=>openCard(r)},`${r.name} × ${r.quantity}`),
           el("p",{},r.cfo_name), r.executor_name ? el("p",{class:"muted small"},`ЦФУ: ${r.executor_name}`) : "",
           el("p",{class:"small"},`Закупка: ${r.procurement_employee_name || "ответственный не назначен"}`),
           r.counterparty_name ? el("p",{class:"small"},r.counterparty_name) : "",
           el("strong",{},r.total ? `${money(r.total)} ₽` : r.amount ? `≈ ${money(r.amount)} ₽` : "Стоимость уточняется"),
           r.needed_on ? el("p",{class:"small"},`Нужно: ${ruDate(r.needed_on)}`) : "",
+          r.expected_on ? el("p",{class:"small"},`Срок поставки: ${ruDate(r.expected_on)}`) : "",
+          ...(r.payment_plan||[]).map(p=>el("p",{class:"small"},`${p.status==="paid"?"Оплачено":"План оплаты"}: ${ruDate(p.status==="paid"&&p.paid_on?p.paid_on:p.pay_date)} · ${money(p.amount)} ₽`)),
+          !(r.payment_plan||[]).length && r.pay_date ? el("p",{class:"small"},`План оплаты: ${ruDate(r.pay_date)}`) : "",
           r.selected_offer_id ? el("span",{class:"badge"},"Вариант выбран") : "",
           el("div",{class:"kanban-actions"},actions(r)))),
-        !group.length ? el("p",{class:"muted small"},"Нет заявок") : ""));
+        !group.length ? el("p",{class:"muted small"},"Нет заявок") : "");
+      column.dataset.column=key;board.append(column);
     }
+    const scroll = direction => board.scrollBy({left:direction*Math.max(300,board.clientWidth*.8),behavior:"smooth"});
+    board.addEventListener("scroll",()=>{boardScroll=board.scrollLeft;});
+    board.addEventListener("keydown",e=>{if(e.target===board && ["ArrowLeft","ArrowRight"].includes(e.key)){
+      e.preventDefault();scroll(e.key==="ArrowLeft"?-1:1);}});
     listBox.replaceChildren(filter === "over" && rows.length ? overSummary(rows) : "",
+      el("div",{class:"kanban-navigation"},el("button",{type:"button",class:"secondary",onclick:()=>scroll(-1),"aria-label":"Прокрутить канбан влево"},"← Влево"),
+        el("span",{class:"muted small"},"Перетаскивайте карточки между доступными колонками"),
+        el("button",{type:"button",class:"secondary",onclick:()=>scroll(1),"aria-label":"Прокрутить канбан вправо"},"Вправо →")),
       !rows.length ? el("p",{class:"muted"},"По выбранным фильтрам заявок нет.") : "",board);
+    board.scrollLeft=boardScroll;
   }
 
   function budgetBadge(r) {
@@ -540,6 +590,7 @@ export function assetRequestsTab(box, ctx) {
           required: Boolean(ctx.org().cfo_scope) },
         { name: "legal_entity_id", label: "Юрлицо", type: "select", options: options(ref.entities, (e) => e.short_name) },
         { name: "needed_on", label: "Когда нужно (по бюджету этого месяца проверяется заявка)", type: "date" },
+        { name: "expected_on", label: "Плановый срок поставки", type: "date" },
         { name: "executor_id", label: "Кто закупает", type: "select",
           options: options(ref.executors ?? [], (e) => e.name, ctx.org().role === "executor_head" ? "— мой ЦФУ —" : "— сам ЦФО —") },
         { name: "estimated_price", label: "Ориентир цены за единицу, ₽", placeholder: "0,00" },
@@ -554,6 +605,7 @@ export function assetRequestsTab(box, ctx) {
       onSubmit: async (v) => {
         const body = { name: v.name, quantity: Number(v.quantity || 1), category_id: idOrNull(v.category_id),
           cfo_id: idOrNull(v.cfo_id), legal_entity_id: idOrNull(v.legal_entity_id), needed_on: v.needed_on || null,
+          expected_on: v.expected_on || null,
           executor_id: idOrNull(v.executor_id),
           procurement_employee_id: idOrNull(v.procurement_employee_id),
           estimated_price: v.estimated_price ? parseNumber(v.estimated_price) : null, justification: v.justification ?? "",
@@ -703,7 +755,7 @@ export function assetRequestsTab(box, ctx) {
           } }, "Отменить приёмку") : "")))) : "",
       item.payments.length ? el("h3", {}, "Оплаты в платёжном календаре") : "",
       item.payments.length ? el("ul", {}, ...item.payments.map((p) => el("li", {},
-        `Заявка на оплату № ${p.number} — ${ruDate(p.pay_date)}, ${money(p.amount)} ₽, ${p.status_title}`))) : "",
+        `Заявка на оплату № ${p.number} — ${ruDate(p.pay_date)}, ${money(p.amount)} ₽, ${p.status_title}${p.operation_number ? ` · операция № ${p.operation_number}` : ""}`))) : "",
       el("h3", {}, "История"),
       el("ul", { class: "asset-history" }, ...events.map((e) => el("li", {},
         `${new Date(e.at).toLocaleString("ru-RU")} — ${e.user_name} ${ACTIONS[e.action] ?? e.action}`,

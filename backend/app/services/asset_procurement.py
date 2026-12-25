@@ -160,6 +160,9 @@ def hold(db, req, scope, decision, comment):
 
 def finance(db, req, scope, data):
     need(scope, req, "cfo", "financing")
+    payment_plan = data.pop("payment_plan", None)
+    if payment_plan:
+        data["pay_date"] = min(x["pay_date"] for x in payment_plan)
     if not data["funding_source"].strip():
         raise WorkflowError("Укажите источник финансирования")
     selected = offer(db, req, req.selected_offer_id) if req.selected_offer_id else None
@@ -186,6 +189,8 @@ def finance(db, req, scope, data):
         asset_route.recompute(db, req)
     if req.purchase_kind == "leasing" and not (req.lease_payment and req.lease_months and req.pay_date):
         raise WorkflowError("Для лизинга укажите платёж, срок и дату первого платежа")
+    from app.services import asset_payment_plan
+    asset_payment_plan.save(db, req, payment_plan, scope.user)
     req.financing_by, req.financing_at = scope.user.id, dt.datetime.now(dt.UTC)
     req.legal_approved_by = req.legal_approved_at = None
     move(db, req, scope.user, "legal_review", req.funding_source)

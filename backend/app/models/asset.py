@@ -295,6 +295,18 @@ class AssetRequestDocument(Base):
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class AssetRequestPaymentPlan(Base):
+    __tablename__ = "asset_request_payment_plans"
+    __table_args__ = (CheckConstraint("amount > 0", name="amount"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("asset_requests.id", ondelete="CASCADE"), index=True)
+    pay_date: Mapped[date] = mapped_column(Date)
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    comment: Mapped[str] = mapped_column(String(1000), default="", server_default="")
+    payment_request_id: Mapped[int | None] = mapped_column(ForeignKey("payment_requests.id", ondelete="SET NULL"), unique=True)
+
+
 class AssetRequestEvent(Base):
     """История заявки на имущество."""
 

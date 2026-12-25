@@ -42,6 +42,7 @@ from app.models import (
     InvestmentProject,
     LegalEntity,
     Membership,
+    Operation,
     User,
 )
 from app.models.asset import (
@@ -56,6 +57,7 @@ from app.models.asset import (
 )
 from app.services import asset_request_import as request_import
 from app.services import asset_requests as service
+from app.services import asset_payment_plan
 from app.services import asset_procurement as workflow
 from app.services import asset_route as route
 from app.services import leasing
@@ -82,6 +84,7 @@ class RequestIn(BaseModel):
     justification: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] = ""
     estimated_price: Money | None = None
     needed_on: dt.date | None = None  # когда нужно: по бюджету этого месяца проверяется заявка
+    expected_on: dt.date | None = None
     executor_id: int | None = None  # кто закупает (ЦФУ); пусто — сам ЦФО
     procurement_employee_id: int | None = None
     # вид затрат (21.3): invest — инвестпроект + статья вложений, opex — статья расходов ОПиУ
@@ -165,6 +168,7 @@ class PaymentOut(BaseModel):
     amount: Decimal
     status: str
     status_title: str
+    operation_number: int | None = None
 
 
 class StepOut(BaseModel):
@@ -180,6 +184,7 @@ class RequestOut(BaseModel):
     workflow_permissions: dict[str, bool] = {}
     selected_offer_id: int | None = None
     funding_source: str = ""
+    payment_plan: list[dict] = []
     id: int
     organization_id: int
     number: int
@@ -487,12 +492,14 @@ def _out(db: Session, requests: list[AssetRequest], scope: Scope) -> list[Reques
             employee_name=employees.get(r.employee_id, ""), purchase_kind=r.purchase_kind,
             purchase_kind_title=PURCHASE_KINDS.get(r.purchase_kind or "", ""), price=r.price, total=service.total(r),
             pay_date=r.pay_date, bank_account_id=r.bank_account_id, article_id=r.article_id,
+            payment_plan=asset_payment_plan.view(db,r) if r.workflow_stage else [],
             lease_payment=r.lease_payment, lease_months=r.lease_months, reject_reason=r.reject_reason,
             expected_on=r.expected_on, delivered_on=r.delivered_on, created_by_name=users.get(r.created_by, ""),
             created_at=r.created_at, decided_by_name=users.get(r.decided_by, ""), decided_at=r.decided_at,
             payments=[PaymentOut(id=p.id, number=p.number, pay_date=p.pay_date, amount=p.amount, status=p.status,
-                                 status_title=PAYMENT_STATUS_TITLES[p.status])
-                      for p in service.linked_payments(db, r)] if r.status not in ("draft", "pending", "revision", "rejected") else [],
+                                 status_title=PAYMENT_STATUS_TITLES[p.status],
+                                 operation_number=db.get(Operation,p.operation_id).number if p.operation_id and db.get(Operation,p.operation_id) else None)
+                      for p in service.linked_payments(db, r)] if r.workflow_stage or r.status not in ("draft", "pending", "revision", "rejected") else [],
             can_edit=scope.can_edit(r),
             can_delete=not receipts.get(r.id) and (scope.user.is_admin or
                        ((r.workflow_stage == "draft" if r.workflow_stage else r.status in service.EDITABLE) and scope.can_edit(r))),

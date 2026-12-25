@@ -311,6 +311,8 @@ def _save(db: Session, req: PaymentRequest, branch: set[int] | None, user: User)
         if executors is not None and req.executor_id not in executors:
             raise RequestError("ЦФУ заявки — только ваш ЦФУ")
         service.validate(db, req, branch)
+        from app.services.asset_payment_plan import sync_payment
+        sync_payment(db, req)
         group_payments.sync(db, req)
     except RequestError as exc:
         db.rollback()
