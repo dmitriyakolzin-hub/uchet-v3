@@ -80,7 +80,12 @@ def allocate(db, org_id, user, number, parts):
             db.add(paid_part); db.flush()
             assets.create_payments(db, req, user)
             db.flush()
+            source_pay = pay
             pay = db.get(PaymentRequest, paid_part.payment_request_id)
+            # В календаре могли уточнить счёт / статью исходной оплаты — часть наследует именно их.
+            for field in ("bank_account_id", "cash_cfo_id", "article_id", "cfo_id", "executor_id", "project_id",
+                          "legal_entity_id", "counterparty_id", "contract_id", "description"):
+                setattr(pay, field, getattr(source_pay, field))
             approval.event(db, payments[plan.payment_request_id], user, "amount", "Выделена оплаченная часть общего платежа")
         payment_requests.mark_paid(db, pay, op.op_date, op.id, confirmed=op.import_key is not None)
         approval.event(db, pay, user, "paid", f"Распределено из общего платежа, операция № {number}")

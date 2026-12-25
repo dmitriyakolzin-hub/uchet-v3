@@ -77,6 +77,10 @@ def test_one_bank_payment_for_several_requests(client,procurement,db):
     e=procurement
     first,second=ordered(client,e),ordered(client,e)
     op=bank_operation(client,e,db)
+    for r in (first,second):
+        moved=client.post(f"/api/payment-requests/{r['payments'][0]['id']}/move",headers=e["h"],json={
+            "pay_date":r["pay_date"],"bank_account_id":e["bank_acc"]["id"]})
+        assert moved.status_code==200,moved.text
     url=e["o"]+"/asset-payment-allocation"
     preview=client.get(url,headers=e["h"],params={"operation_number":op["number"]})
     assert preview.status_code==200,preview.text
@@ -90,6 +94,7 @@ def test_one_bank_payment_for_several_requests(client,procurement,db):
     assert len(pays)==2 and sum(p.amount for p in pays)==Decimal("201")
     assert {p.asset_request_id for p in pays}=={first["id"],second["id"]}
     assert all(p.status=="paid" for p in pays)
+    assert all(p.bank_account_id==e["bank_acc"]["id"] for p in pays)
     assert db.scalar(select(Operation.id).where(Operation.id!=op["id"])) is None  # новых проводок нет
     duplicate=client.post(url,headers=e["h"],json={"operation_number":op["number"],"parts":parts})
     assert duplicate.status_code==422 and "остаток" in duplicate.text
