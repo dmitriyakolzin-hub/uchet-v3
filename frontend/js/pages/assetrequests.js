@@ -4,7 +4,8 @@
 import { api } from "../api.js";
 import { date as ruDate, money, parseNumber, sumMoney } from "../format.js";
 import { openManualStatus } from "../manualstatus.js";
-import { el, instruction, openForm, toast } from "../ui.js";
+import { el, instruction, toast } from "../ui.js";
+import { assetForm as openForm } from "../assetforms.js";
 import { projectFields, projectValue, wireProjectFields } from "../investprojects.js";
 import { loadReferences } from "./journal.js";
 import { procurementUI, PROCUREMENT_COLUMNS, columnStages, procurementColumn } from "./assetprocurement.js";
@@ -26,6 +27,7 @@ const ACTIONS = { created: "создал(а)", edited: "изменил(а)", sub
   planning: "уточнил(а) срок поставки и график оплат", payment_allocated: "распределил(а) общий платёж",
   financing_saved: "сохранил(а) финансирование, ожидается договор лизинга",
   project: "уточнил(а) инвестпроект / подпроект",
+  contract: "указал(а) договор", supplier: "добавил(а) поставщика",
   delivery: "отметил(а) поставку", received: "принял(а)", receipt_undone: "отменил(а) приёмку",
   file: "приложил(а) файл", file_removed: "убрал(а) файл" };
 const idOrNull = (v) => (v ? Number(v) : null);
@@ -84,7 +86,8 @@ export function assetRequestsTab(box, ctx) {
         + "Канбан закупки имущества: руководитель ЦФО или ЦФУ создаёт заявку и передаёт CEO. "
         + "CEO направляет в подбор, ожидание или корзину и назначает ответственного сотрудника за закупку. "
         + "Ответственный собирает варианты и файлы коммерческих предложений; CEO утверждает вариант. "
-        + "CFO указывает источник финансирования и договор; юридическая служба ЦФУ 2.5 согласовывает договор. "
+        + "CFO указывает источник и условия финансирования; юридическая служба ЦФУ 2.5 выбирает или создаёт договор кнопкой «+» и согласовывает его. "
+        + "Для выбора поставщика, МОЛ или закупщика начните вводить название или ФИО и выберите подсказку. "
         + "После её отметки заявка переходит в «Заказано», затем — отгрузка, доставка и приёмка. "
         + "В ожидании сохраняется этап возврата. Ответственный за закупку и МОЛ — отдельные поля. "
         + "PDF, Word, Excel и изображения прикрепляются к вариантам и договору, до 10 МБ на файл. "

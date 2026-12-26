@@ -16,7 +16,7 @@ def ordered(client, e, plan=None):
         data["payment_plan"]=plan
         data["pay_date"]=None
     call(client,e,req,"finance",actor="h",**data)
-    result=call(client,e,req,"legal-approve",actor="lawyer",comment="Проверено")
+    result=call(client,e,req,"legal-approve",actor="lawyer",contract_id=e["contract"]["id"],comment="Проверено")
     return result
 
 

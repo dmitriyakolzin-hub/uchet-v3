@@ -4,7 +4,7 @@ import datetime as dt
 from sqlalchemy import or_, select
 
 from app.core.permissions import Perm, Role
-from app.models import Counterparty, Employee, Executor, Membership, User
+from app.models import Contract, Counterparty, Employee, Executor, Membership, User
 from app.models.asset import AssetRequestOffer
 from app.services import asset_requests as assets, asset_route, leasing
 
@@ -111,7 +111,9 @@ def offer(db, req, offer_id):
 
 def add_offer(db, req, scope, data):
     need(scope, req, "buyer", "selection")
-    assets._own(db, req, Counterparty, data.get("counterparty_id"), "Поставщик")
+    supplier = assets._own(db, req, Counterparty, data.get("counterparty_id"), "Поставщик")
+    if supplier:
+        data["supplier_name"] = supplier.name
     item = AssetRequestOffer(request_id=req.id, created_by=scope.user.id, **data)
     db.add(item)
     db.flush()
@@ -160,6 +162,10 @@ def hold(db, req, scope, decision, comment):
 
 def finance(db, req, scope, data):
     need(scope, req, "cfo", "financing")
+    contract_id = data.pop("contract_id", None)
+    if contract_id is not None and contract_id != req.contract_id:
+        raise WorkflowError("Договор выбирает юридическая служба на своём этапе")
+    data["contract_id"] = req.contract_id
     data.setdefault("project_id", req.project_id)
     previous_project = req.project_id
     payment_plan = data.pop("payment_plan", None)
@@ -177,8 +183,6 @@ def finance(db, req, scope, data):
     lease = data["purchase_kind"] == "leasing"
     if lease and not data.get("counterparty_id"):
         raise WorkflowError("Укажите лизингодателя")
-    if not data.get("contract_id") and not lease:
-        raise WorkflowError("Выберите договор для юридического согласования")
     existing = assets.linked_payments(db, req)
     if existing:
         protected = ("price", "counterparty_id", "legal_entity_id", "contract_id", "purchase_kind", "pay_date",
@@ -196,23 +200,33 @@ def finance(db, req, scope, data):
         asset_route.recompute(db, req)
     if req.project_id != previous_project:
         assets.event(db, req, scope.user, "project", "Изменён инвестпроект / подпроект при выборе финансирования")
-    if lease and req.contract_id and not (req.lease_payment and req.lease_months and req.pay_date):
-        raise WorkflowError("Для лизинга укажите платёж, срок и дату первого платежа")
     from app.services import asset_payment_plan
     asset_payment_plan.save(db, req, payment_plan, scope.user)
     req.financing_by, req.financing_at = scope.user.id, dt.datetime.now(dt.UTC)
     req.legal_approved_by = req.legal_approved_at = None
-    if lease and not req.contract_id:
-        assets.event(db, req, scope.user, "financing_saved", "Финансирование лизинга сохранено; ожидается договор. " + req.funding_source)
-        return
     move(db, req, scope.user, "legal_review", req.funding_source)
+
+
+def legal_contract(db, req, scope, contract_id):
+    need(scope, req, "legal", "legal_review")
+    if assets.linked_payments(db, req) and contract_id != req.contract_id:
+        raise WorkflowError("По прежнему договору уже есть платежи: менять договор нельзя")
+    previous = req.contract_id
+    with db.no_autoflush:
+        req.contract_id = contract_id
+        assets.validate_decision(db, req)
+    if previous != contract_id:
+        contract = db.get(Contract, contract_id) if contract_id else None
+        assets.event(db, req, scope.user, "contract", f"Договор № {contract.number}" if contract else "Связь с договором снята")
 
 
 def legal_approve(db, req, scope, comment):
     need(scope, req, "legal", "legal_review")
     assets.validate_decision(db, req)
     if not req.contract_id or not req.funding_source.strip():
-        raise WorkflowError("Нужны договор и источник финансирования от CFO")
+        raise WorkflowError("Выберите договор; источник финансирования указывает CFO")
+    if req.purchase_kind == "leasing" and not (req.lease_payment and req.lease_months and req.pay_date):
+        raise WorkflowError("CFO должен указать платёж, срок и дату первого платежа лизинга. Сохраните договор и верните заявку CFO")
     if not assets.linked_payments(db, req):
         finance_actor = db.get(User, req.financing_by)
         if finance_actor is None:
