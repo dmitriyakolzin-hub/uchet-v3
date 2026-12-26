@@ -8,10 +8,12 @@ from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.api.asset_requests import DecisionIn, FILE_TYPES, MAX_FILE_BYTES, Scope, _request, _run, _save
 from app.api.deps import CurrentUser, DbSession
-from app.models import AssetRequest, PaymentRequest, User
+from app.models import AssetRequest, Contract, Counterparty, Currency, PaymentRequest, User
+from app.schemas.reference import ContractOut, CounterpartyCreate, CounterpartyOut
 from app.models.asset import AssetRequestDocument, AssetRequestOffer, AssetRequestPaymentPlan
 from app.services import asset_procurement as flow, asset_requests as assets, asset_payment_plan
 from app.services import asset_bank_allocation
@@ -69,6 +71,21 @@ class HoldIn(BaseModel):
 
 class CommentIn(BaseModel):
     comment: Text = ""
+
+
+class LegalContractIn(BaseModel):
+    contract_id: int | None = None
+
+
+class LegalApprovalIn(CommentIn):
+    contract_id: int | None = None
+
+
+class NewContractIn(BaseModel):
+    number: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    contract_date: dt.date | None = None
+    name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)] = ""
+    currency_id: int
 
 
 class AllocationPart(BaseModel):
@@ -220,10 +237,66 @@ def planning(request_id: int, body: PlanningIn, user: CurrentUser, db: DbSession
 
 
 @router.post("/asset-requests/{request_id}/workflow/legal-approve")
-def legal_approve(request_id: int, body: CommentIn, user: CurrentUser, db: DbSession):
+def legal_approve(request_id: int, body: LegalApprovalIn, user: CurrentUser, db: DbSession):
     req, scope = locked(db, user, request_id)
-    _run(db, lambda: flow.legal_approve(db, req, scope, body.comment))
+    def approve():
+        if "contract_id" in body.model_fields_set:
+            flow.legal_contract(db, req, scope, body.contract_id)
+        flow.legal_approve(db, req, scope, body.comment)
+    _run(db, approve)
     return _save(db, req, scope)
+
+
+@router.post("/asset-requests/{request_id}/workflow/contract")
+def set_contract(request_id: int, body: LegalContractIn, user: CurrentUser, db: DbSession):
+    req, scope = locked(db, user, request_id)
+    _run(db, lambda: flow.legal_contract(db, req, scope, body.contract_id))
+    return _save(db, req, scope)
+
+
+@router.post("/asset-requests/{request_id}/workflow/contracts", response_model=ContractOut, status_code=201)
+def new_contract(request_id: int, body: NewContractIn, user: CurrentUser, db: DbSession):
+    req, scope = locked(db, user, request_id)
+    _run(db, lambda: flow.need(scope, req, "legal", "legal_review"))
+    if not req.counterparty_id or not req.legal_entity_id:
+        raise HTTPException(422, detail="CFO должен указать контрагента и юрлицо покупателя")
+    if db.get(Currency, body.currency_id) is None:
+        raise HTTPException(422, detail="Валюта не найдена")
+    if assets.linked_payments(db, req):
+        raise HTTPException(422, detail="По заявке уже есть платежи: новый договор привязать нельзя")
+    # Юрист создаёт договор только для финансового решения этой заявки.
+    contract = Contract(organization_id=req.organization_id, counterparty_id=req.counterparty_id,
+        legal_entity_id=req.legal_entity_id, kind="leasing" if req.purchase_kind == "leasing" else "supplier",
+        project_id=req.project_id if req.cost_kind == "invest" else None, **body.model_dump())
+    db.add(contract)
+    try:
+        db.flush()
+        _run(db, lambda: flow.legal_contract(db, req, scope, contract.id))
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, detail="Такой договор уже есть") from None
+    return contract
+
+
+@router.post("/asset-requests/{request_id}/workflow/suppliers", response_model=CounterpartyOut, status_code=201)
+def new_supplier(request_id: int, body: CounterpartyCreate, user: CurrentUser, db: DbSession):
+    req, scope = locked(db, user, request_id)
+    who = "buyer" if req.workflow_stage == "selection" else "cfo"
+    _run(db, lambda: flow.need(scope, req, who, "selection" if who == "buyer" else "financing"))
+    # Встроенная форма не принимает банковские реквизиты или чужие ссылки.
+    if body.bank_id is not None or body.account_number is not None:
+        raise HTTPException(422, detail="Банковские реквизиты заполняются в справочнике контрагентов")
+    supplier = Counterparty(organization_id=req.organization_id, **{**body.model_dump(), "is_supplier": True})
+    db.add(supplier)
+    try:
+        db.flush()
+        assets.event(db, req, user, "supplier", f"Добавлен поставщик: {supplier.name}")
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, detail="Контрагент с таким ИНН уже есть; выберите его из списка") from None
+    return supplier
 
 
 @router.post("/asset-requests/{request_id}/workflow/files", status_code=201)

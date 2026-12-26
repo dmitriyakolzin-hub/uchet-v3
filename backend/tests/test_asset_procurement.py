@@ -56,7 +56,7 @@ def to_finance(client, e):
 
 def financing(e):
     return {"funding_source": "Собственные средства", "legal_entity_id": e["le"].id,
-            "counterparty_id": e["cp"]["id"], "contract_id": e["contract"]["id"], "purchase_kind": "prepay",
+            "counterparty_id": e["cp"]["id"], "purchase_kind": "prepay",
             "pay_date": dt.date.today().isoformat()}
 
 
@@ -77,7 +77,7 @@ def test_full_workflow_and_legal_rights(client, procurement, db):
     assert client.get(f"/api/asset-request-documents/{file['id']}", headers=e["lawyer"]).content == b"%PDF-test"
     assert client.get(f"/api/asset-request-documents/{file['id']}", headers=e["stranger"]).status_code == 404
     call(client, e, req, "legal-approve", actor="h", expected=403, comment="CFO не юрист")
-    ordered = call(client, e, req, "legal-approve", actor="lawyer", comment="Договор проверен")
+    ordered = call(client, e, req, "legal-approve", actor="lawyer", contract_id=e["contract"]["id"], comment="Договор проверен")
     assert ordered["workflow_stage"] == "ordered" and ordered["status"] == "ordered"
     assert ordered["payments"][0]["amount"] == "201.00"
     pay = db.get(PaymentRequest, ordered["payments"][0]["id"])
@@ -130,7 +130,7 @@ def test_legal_head_and_inactive_buyer(client, procurement, db, make_user, heade
     url = f"/api/asset-requests/{req['id']}"
     waiting = client.get(e["o"] + "/asset-requests?to_act=true", headers=legal_head)
     assert waiting.status_code == 200 and [x["id"] for x in waiting.json()] == [req["id"]]
-    assert client.post(url + "/workflow/legal-approve", headers=legal_head, json={}).status_code == 200
+    assert client.post(url + "/workflow/legal-approve", headers=legal_head, json={"contract_id": e["contract"]["id"]}).status_code == 200
     person = db.get(Employee, e["person"]["id"])
     person.is_active = False
     db.commit()
@@ -142,10 +142,10 @@ def test_leasing_after_legal_approval(client, procurement):
     req, _, _ = to_finance(client, e)
     contract = e["post"]("contracts", {"counterparty_id": e["cp"]["id"], "legal_entity_id": e["le"].id,
         "currency_id": e["contract"]["currency_id"], "kind": "leasing", "number": "Л-канбан"})
-    data = {**financing(e), "funding_source": "Лизинг", "contract_id": contract["id"],
+    data = {**financing(e), "funding_source": "Лизинг",
             "purchase_kind": "leasing", "lease_payment": "500", "lease_months": 12}
     call(client, e, req, "finance", actor="h", **data)
-    ordered = call(client, e, req, "legal-approve", actor="lawyer", comment="Договор лизинга согласован")
+    ordered = call(client, e, req, "legal-approve", actor="lawyer", contract_id=contract["id"], comment="Договор лизинга согласован")
     assert ordered["workflow_stage"] == "ordered"
     assert ordered["payments"] and all(p["amount"] == "500.00" for p in ordered["payments"])
 
@@ -161,19 +161,24 @@ def test_lessor_and_contract_added_later(client, procurement, db):
     data = {**financing(e), "funding_source": "Лизинг", "purchase_kind": "leasing",
             "counterparty_id": lessor["id"], "contract_id": None, "pay_date": None, "project_id": subproject["id"]}
     saved = call(client, e, req, "finance", actor="h", **data)
-    assert saved["workflow_stage"] == "financing" and saved["contract_id"] is None
+    assert saved["workflow_stage"] == "legal_review" and saved["contract_id"] is None
     assert saved["counterparty_id"] == lessor["id"] and saved["payments"] == []
     assert saved["project_id"] == subproject["id"] and saved["cost_kind"] == "invest"
     assert db.get(AssetRequestOffer, offer["id"]).counterparty_id == e["cp"]["id"]
     assert len(list(db.scalars(select(Contract)))) == 1  # договор автоматически не создаётся
-    call(client, e, req, "legal-approve", actor="lawyer", comment="Пока нет договора", expected=404)
-    call(client, e, req, "legal-approve", actor="h", comment="Пока нет договора", expected=422)
+    call(client, e, req, "legal-approve", actor="lawyer", comment="Пока нет договора", expected=422)
+    call(client, e, req, "legal-approve", actor="h", comment="Пока нет договора", expected=403)
+    call(client, e, req, "hold", actor="lawyer", decision="financing", comment="Уточните параметры лизинга")
     data.pop("project_id")  # старый клиент без поля проекта сохраняет уже выбранный подпроект
     saved = call(client, e, req, "finance", actor="h", **data)
     assert saved["project_id"] == subproject["id"]
-    contract = e["post"]("contracts", {"counterparty_id": lessor["id"], "legal_entity_id": e["le"].id,
-        "currency_id": e["contract"]["currency_id"], "kind": "leasing", "number": "Л-позже"})
-    data.update(contract_id=contract["id"], pay_date=dt.date.today().isoformat(), lease_payment="500", lease_months=12)
+    contract = call(client, e, req, "contracts", actor="lawyer", expected=201,
+        currency_id=e["contract"]["currency_id"], number="Л-позже")
+    assert contract["counterparty_id"] == lessor["id"] and contract["kind"] == "leasing"
+    call(client, e, req, "legal-approve", actor="lawyer", expected=422, comment="Не заполнены условия CFO")
+    call(client, e, req, "hold", actor="lawyer", decision="financing", comment="Уточните платёж и срок")
+    data.pop("contract_id")
+    data.update(pay_date=dt.date.today().isoformat(), lease_payment="500", lease_months=12)
     saved = call(client, e, req, "finance", actor="h", **data)
     assert saved["workflow_stage"] == "legal_review" and saved["counterparty_id"] == lessor["id"]
     ordered = call(client, e, req, "legal-approve", actor="lawyer", comment="Договор проверен")
@@ -195,22 +200,71 @@ def test_finance_subproject_scope_and_payment_link(client, procurement, db, make
     sub = e["post"]("investment-projects", {"name":"Зал","parent_id":root["id"],"cfo_id":e["office"]["id"]})
     saved = call(client, e, req, "finance", actor="h", **{**financing(e), "project_id":sub["id"]})
     assert saved["project_id"] == sub["id"]
-    ordered = call(client, e, req, "legal-approve", actor="lawyer", comment="Проверено")
+    ordered = call(client, e, req, "legal-approve", actor="lawyer", contract_id=e["contract"]["id"], comment="Проверено")
     assert db.get(PaymentRequest, ordered["payments"][0]["id"]).project_id == sub["id"]
 
 
 def test_finance_contract_and_lessor_validation(client, procurement):
     e = procurement
     req, _, _ = to_finance(client, e)
-    call(client, e, req, "finance", actor="h", expected=422, **{**financing(e), "contract_id": None})
+    call(client, e, req, "finance", actor="h", expected=422, **{**financing(e), "contract_id": e["contract"]["id"]})
     data = {**financing(e), "funding_source": "Лизинг", "purchase_kind": "leasing", "contract_id": None,
             "counterparty_id": None}
     call(client, e, req, "finance", actor="h", expected=422, **data)
     other = e["post"]("counterparties", {"name": "Другой лизингодатель", "kind": "person"})
     contract = e["post"]("contracts", {"counterparty_id": other["id"], "legal_entity_id": e["le"].id,
         "currency_id": e["contract"]["currency_id"], "kind": "leasing", "number": "Л-чужой"})
-    data.update(counterparty_id=e["cp"]["id"], contract_id=contract["id"], lease_payment="500", lease_months=12)
-    call(client, e, req, "finance", actor="h", expected=422, **data)
+    data.update(counterparty_id=e["cp"]["id"], lease_payment="500", lease_months=12)
+    call(client, e, req, "finance", actor="h", **data)
+    call(client, e, req, "contract", actor="lawyer", expected=422, contract_id=contract["id"])
+
+
+def test_legal_creates_and_saves_contract_before_approval(client, procurement, db):
+    from app.models import Contract
+    e = procurement
+    req, _, _ = to_finance(client, e)
+    call(client, e, req, "finance", actor="h", **financing(e))
+    data = {"number":"Ю-2027", "currency_id":e["contract"]["currency_id"], "contract_date":"2027-01-10"}
+    call(client, e, req, "contracts", actor="h", expected=403, **data)
+    call(client, e, req, "contracts", actor="buyer", expected=403, **data)
+    call(client, e, req, "contracts", actor="stranger", expected=404, **data)
+    call(client, e, req, "contracts", actor="lawyer", expected=422, **{**data,"currency_id":999999})
+    call(client, e, req, "legal-approve", actor="lawyer", expected=422, comment="Не выбран договор")
+    call(client, e, req, "contract", actor="lawyer", expected=422, contract_id=999999)
+    call(client, e, req, "contract", actor="h", expected=403, contract_id=e["contract"]["id"])
+    contract = call(client, e, req, "contracts", actor="lawyer", expected=201, **data)
+    assert (contract["counterparty_id"],contract["legal_entity_id"],contract["kind"]) == (e["cp"]["id"],e["le"].id,"supplier")
+    stored = db.get(AssetRequest, req["id"])
+    assert stored.contract_id == contract["id"] and stored.workflow_stage == "legal_review"
+    assert stored.legal_approved_by is None and not list(db.scalars(select(PaymentRequest)))
+    call(client, e, req, "contract", actor="lawyer", contract_id=None)
+    db.refresh(stored)
+    assert db.get(AssetRequest,req["id"]).contract_id is None
+    assert db.get(Contract,contract["id"]) is not None
+    ordered = call(client, e, req, "legal-approve", actor="lawyer", contract_id=contract["id"], comment="Проверен юристом")
+    assert db.get(PaymentRequest,ordered["payments"][0]["id"]).contract_id == contract["id"]
+    call(client, e, req, "contract", actor="lawyer", expected=422, contract_id=e["contract"]["id"])
+    call(client, e, req, "contracts", actor="lawyer", expected=422, **data)
+
+
+def test_supplier_created_in_selection_and_offer_uses_directory_name(client, procurement):
+    e = procurement
+    req = create(client,e)
+    client.post(f"/api/asset-requests/{req['id']}/submit",headers=e["head"])
+    call(client,e,req,"ceo",decision="selection",employee_id=e["person"]["id"])
+    data = {"name":"Новый поставщик витрин","kind":"person"}
+    call(client,e,req,"suppliers",actor="h",expected=403,**data)
+    supplier = call(client,e,req,"suppliers",actor="buyer",expected=201,**data)
+    assert supplier["is_supplier"] and supplier["organization_id"] == e["org"].id
+    offer = call(client,e,req,"offers",actor="buyer",expected=201,counterparty_id=supplier["id"],
+        supplier_name="Не то название",model_name="Витрина",unit_price="100")
+    details = client.get(f"/api/asset-requests/{req['id']}/workflow",headers=e["buyer"]).json()
+    assert details["offers"][0]["supplier_name"] == supplier["name"]
+    call(client,e,req,"submit-offers",actor="buyer")
+    call(client,e,req,"suppliers",actor="buyer",expected=422,**data)
+    call(client,e,req,"review-offer",decision="approve",offer_id=offer["id"])
+    call(client,e,req,"suppliers",actor="buyer",expected=403,**data)
+    call(client,e,req,"suppliers",actor="h",expected=201,name="Лизинговая компания",kind="person")
 
 
 def test_migration_preserves_order_and_paid_request(client, procurement, db):

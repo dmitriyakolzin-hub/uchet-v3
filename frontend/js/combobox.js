@@ -10,7 +10,7 @@ const norm = (text) => String(text).toLowerCase().replace(/ё/g, "е");
 export function comboSelect(select, { placeholder = "начните вводить…" } = {}) {
   const input = el("input", {
     type: "text", class: "combo-input", placeholder, autocomplete: "off",
-    "aria-label": `${select.getAttribute("aria-label") ?? ""}: поиск`.trim(),
+    "aria-label": `${select.getAttribute("aria-label") || select.labels?.[0]?.textContent?.trim() || "Выбор"}: поиск`,
   });
   const list = el("div", { class: "combo-list", hidden: true, role: "listbox" });
   select.classList.add("combo-native");
@@ -25,6 +25,8 @@ export function comboSelect(select, { placeholder = "начните вводит
     input.value = labelOf();
     input.disabled = select.disabled;
     input.title = input.value;
+    node.hidden = select.hidden;
+    input.setCustomValidity("");
   };
 
   function render() {
@@ -54,6 +56,7 @@ export function comboSelect(select, { placeholder = "начните вводит
     sync();
   }
   function pick(option) {
+    delete select.dataset.searchQuery;
     const changed = select.value !== option.value;
     select.value = option.value;
     close();
@@ -61,11 +64,13 @@ export function comboSelect(select, { placeholder = "начните вводит
   }
 
   input.addEventListener("focus", () => {
+    delete select.dataset.searchQuery;
     input.select();
     active = Math.max(0, options().findIndex((o) => o.value === select.value));
     open();
   });
   input.addEventListener("input", () => {
+    select.dataset.searchQuery = input.value;
     active = 0;
     open();
   });
@@ -92,8 +97,25 @@ export function comboSelect(select, { placeholder = "начните вводит
     }
   });
   // значение могли поменять снаружи (перерисовка, выбор программой или проверкой)
-  select.addEventListener("change", sync);
-  new MutationObserver(sync).observe(select, { attributes: true, attributeFilter: ["disabled"] });
+  select.addEventListener("change", () => { delete select.dataset.searchQuery; sync(); });
+  select.addEventListener("focus", () => input.focus());
+  select.addEventListener("invalid", (e) => {
+    e.preventDefault();
+    input.setCustomValidity(select.validationMessage);
+    input.focus();
+    input.reportValidity();
+  });
+  input.addEventListener("input", () => input.setCustomValidity(""));
+  new MutationObserver(sync).observe(select, { attributes: true, attributeFilter: ["disabled", "hidden"], childList: true, subtree: true });
   sync();
   return node;
+}
+
+export function searchSelects(form, names) {
+  for (const name of names) {
+    const select = form.elements[name];
+    if (!select || select.tagName !== "SELECT" || select.closest(".combo")) continue;
+    const parent = select.parentNode, next = select.nextSibling;
+    parent.insertBefore(comboSelect(select), next);
+  }
 }
