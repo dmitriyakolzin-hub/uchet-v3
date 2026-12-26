@@ -24,6 +24,8 @@ const ACTIONS = { created: "создал(а)", edited: "изменил(а)", sub
   workflow: "изменил(а) этап", buyer_assigned: "назначил(а) ответственного за закупку",
   offer_added: "добавил(а) вариант закупки", workflow_migrated: "перевёл(а) заявку на новый маршрут",
   planning: "уточнил(а) срок поставки и график оплат", payment_allocated: "распределил(а) общий платёж",
+  financing_saved: "сохранил(а) финансирование, ожидается договор лизинга",
+  project: "уточнил(а) инвестпроект / подпроект",
   delivery: "отметил(а) поставку", received: "принял(а)", receipt_undone: "отменил(а) приёмку",
   file: "приложил(а) файл", file_removed: "убрал(а) файл" };
 const idOrNull = (v) => (v ? Number(v) : null);
@@ -719,7 +721,7 @@ export function assetRequestsTab(box, ctx) {
         field("Что нужно", `${item.name} × ${item.quantity}`), field("Категория", item.category_name),
         field("Для ЦФО", item.cfo_name), field("Юрлицо", item.legal_entity_name), field("Обоснование", item.justification),
         field("Ориентир цены", item.estimated_price ? `${money(item.estimated_price)} ₽ за ед.` : ""),
-        field("Наименование (модель)", item.model_name), field("Поставщик", item.counterparty_name),
+        field("Наименование (модель)", item.model_name), field(item.purchase_kind === "leasing" ? "Лизингодатель" : "Поставщик", item.counterparty_name),
         field("Договор", item.contract_name), field("Ответственный", item.employee_name),
         field("Вариант закупки", item.purchase_kind_title + (item.lease_pending ? " — ждём договор лизинга" : "")),
         field("Договор лизинга", item.purchase_kind === "leasing" ? item.contract_name : ""),

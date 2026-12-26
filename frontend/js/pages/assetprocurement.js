@@ -2,6 +2,7 @@ import { api } from "../api.js";
 import { el, openForm, toast } from "../ui.js";
 import { money, parseNumber } from "../format.js";
 import { loadReferences } from "./journal.js";
+import { projectFields, projectValue, wireProjectFields } from "../investprojects.js";
 
 export const PROCUREMENT_STAGES = [
   ["draft", "Черновики"], ["ceo_review", "Решение CEO"], ["selection", "Подбор и мониторинг"],
@@ -137,17 +138,21 @@ export function procurementUI(ctx, reload) {
     const contracts = (cp, le, kind) => options(ref.contracts.filter(c => String(c.counterparty_id) === cp &&
       String(c.legal_entity_id) === le && (c.kind === "leasing") === (kind === "leasing")), c => c.name || `№ ${c.number}`);
     const le = String(r.legal_entity_id ?? ref.entities.find(e => e.is_active)?.id ?? "");
-    const cp = String(selected?.counterparty_id ?? r.counterparty_id ?? "");
     const kind = r.purchase_kind || "prepay";
+    const cp = String(selected?.counterparty_id ?? (kind === "leasing" ? "" : r.counterparty_id) ?? "");
+    const lessor = kind === "leasing" ? String(r.counterparty_id ?? "") : "";
+    const leaseHint=el("p",{class:"muted small"},"Если договор ещё не готов, сохраните финансирование без него. Заявка останется здесь до добавления договора; затем её можно передать юристам.");
     const contractFiles = fileInput(); contractFiles.setAttribute("aria-label", "Файлы договора");
     const plan = paymentEditor(data.payment_plan);
     const dialog = openForm({title: `Источники финансирования и договоры: № ${r.number}`, fields: [
       {name: "funding_source", label: "Источник финансирования", type: "textarea", required: true,
         placeholder: "Собственные средства, кредит, заём, лизинг; банк / контрагент и условия"},
+      ...projectFields(ref.projects),
       {name: "legal_entity_id", label: "Юрлицо покупателя", type: "select", required: true, options: options(ref.entities, e => e.short_name)},
       {name: "counterparty_id", label: "Поставщик в справочнике", type: "select", required: true, options: options(ref.counterparties, c => c.name)},
       {name: "purchase_kind", label: "Вариант оплаты", type: "select", options: [["prepay", "Предоплата"], ["deferral", "Отсрочка"], ["leasing", "Лизинг"]]},
-      {name: "contract_id", label: "Договор", type: "select", required: true, options: contracts(cp, le, kind)},
+      {name: "lessor_id", label: "Лизингодатель", type: "select", options: options(ref.counterparties, c => c.name)},
+      {name: "contract_id", label: "Договор", type: "select", required: true, options: contracts(kind === "leasing" ? lessor : cp, le, kind)},
       {name: "employee_id", label: "МОЛ после получения имущества", type: "select", options: options(ref.employees, e => e.full_name)},
       {name: "pay_date", label: "Плановая дата оплаты / первого платежа (если без разбивки)", type: "date"},
       {name: "bank_account_id", label: "Расчётный счёт", type: "select", options: banks(le)},
@@ -155,15 +160,16 @@ export function procurementUI(ctx, reload) {
       {name: "lease_payment", label: "Ежемесячный платёж лизинга, ₽"},
       {name: "lease_months", label: "Срок лизинга, месяцев", type: "number", min: 1, max: 120},
       {name: "expected_on", label: "Ожидаемая поставка", type: "date"}],
-      values: {...r, funding_source: data.funding_source, legal_entity_id: le, counterparty_id: cp, purchase_kind: kind,
+      values: {...r, funding_source: data.funding_source, legal_entity_id: le, counterparty_id: cp, lessor_id: lessor, purchase_kind: kind,
         contract_id: String(r.contract_id ?? ""), employee_id: String(r.employee_id ?? ""),
         bank_account_id: String(r.bank_account_id ?? ""), article_id: String(r.article_id ?? "")},
       extra: el("div", {}, el("p", {}, selected ? `CEO утвердил: ${selected.supplier_name}, ${selected.model_name}; ${money(selected.total)} ₽`
-        : "Перенесено прежнее решение о закупке. Платежи сохраняются."), plan.element, el("label", {}, "Файлы договора", contractFiles)),
+        : "Перенесено прежнее решение о закупке. Платежи сохраняются."), leaseHint, plan.element, el("label", {}, "Файлы договора", contractFiles)),
       submitText: "Передать юридической службе", onSubmit: async v => {
         await uploadFiles(r, [...contractFiles.files], "contract");
         await post(r, "finance", {funding_source: v.funding_source, legal_entity_id: Number(v.legal_entity_id),
-          counterparty_id: id(v.counterparty_id), contract_id: id(v.contract_id), employee_id: id(v.employee_id),
+          counterparty_id: id(v.purchase_kind === "leasing" ? v.lessor_id : v.counterparty_id), contract_id: id(v.contract_id), employee_id: id(v.employee_id),
+          project_id: projectValue(v),
           model_name: selected?.model_name || r.model_name || r.name, price: selected?.unit_price || r.price || null,
           purchase_kind: v.purchase_kind, pay_date: v.pay_date || null, bank_account_id: id(v.bank_account_id),
           article_id: id(v.article_id), lease_payment: v.lease_payment ? parseNumber(v.lease_payment) : null,
@@ -171,12 +177,33 @@ export function procurementUI(ctx, reload) {
           payment_plan: v.purchase_kind === "leasing" ? null : plan.value().length ? plan.value() : null});
       }});
     const form = dialog.querySelector("form");
+    wireProjectFields(form, ref.projects, r.project_id);
+    const toggleLease = () => {
+      const lease=form.elements.purchase_kind.value === "leasing";
+      for (const [name,visible] of [["counterparty_id",!lease],["lessor_id",lease],["lease_payment",lease],["lease_months",lease]]) {
+        form.elements[name].hidden=!visible;
+        form.querySelector(`label[for="f-${name}"]`).hidden=!visible;
+      }
+      form.elements.counterparty_id.required=!lease;
+      form.elements.lessor_id.required=lease;
+      form.querySelector('label[for="f-lessor_id"]').textContent="Лизингодатель *";
+      form.elements.contract_id.required=!lease;
+      form.querySelector('label[for="f-contract_id"]').textContent=lease ? "Договор (если есть)" : "Договор *";
+      leaseHint.hidden=!lease;
+      plan.element.hidden=lease;
+      form.querySelector('button[type="submit"]').textContent=lease && !form.elements.contract_id.value
+        ? "Сохранить финансирование" : "Передать юридической службе";
+    };
     const refill = () => {
       const node = form.elements.contract_id, old = node.value;
-      node.replaceChildren(...contracts(form.elements.counterparty_id.value, form.elements.legal_entity_id.value,
+      const cp=form.elements.purchase_kind.value === "leasing" ? form.elements.lessor_id.value : form.elements.counterparty_id.value;
+      node.replaceChildren(...contracts(cp, form.elements.legal_entity_id.value,
         form.elements.purchase_kind.value).map(([v,t]) => el("option", {value: v, selected: v === old}, t)));
+      toggleLease();
     };
-    for (const key of ["counterparty_id", "legal_entity_id", "purchase_kind"]) form.elements[key].addEventListener("change", refill);
+    for (const key of ["counterparty_id", "lessor_id", "legal_entity_id", "purchase_kind"]) form.elements[key].addEventListener("change", refill);
+    form.elements.contract_id.addEventListener("change",toggleLease);
+    toggleLease();
     form.elements.legal_entity_id.addEventListener("change", () => form.elements.bank_account_id.replaceChildren(
       ...banks(form.elements.legal_entity_id.value).map(([v,t]) => el("option", {value:v},t))));
   }

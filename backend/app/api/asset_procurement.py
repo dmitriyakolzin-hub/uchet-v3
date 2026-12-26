@@ -59,6 +59,7 @@ class PlanningIn(BaseModel):
 class FinanceIn(DecisionIn):
     funding_source: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
     payment_plan: Annotated[list[PlanIn], Field(max_length=120)] | None = None
+    project_id: int | None = None
 
 
 class HoldIn(BaseModel):
@@ -182,7 +183,10 @@ def review(request_id: int, body: ReviewIn, user: CurrentUser, db: DbSession):
 @router.post("/asset-requests/{request_id}/workflow/finance")
 def finance(request_id: int, body: FinanceIn, user: CurrentUser, db: DbSession):
     req, scope = locked(db, user, request_id)
-    _run(db, lambda: flow.finance(db, req, scope, body.model_dump()))
+    data = body.model_dump()
+    if "project_id" not in body.model_fields_set:
+        data.pop("project_id")
+    _run(db, lambda: flow.finance(db, req, scope, data))
     return _save(db, req, scope)
 
 

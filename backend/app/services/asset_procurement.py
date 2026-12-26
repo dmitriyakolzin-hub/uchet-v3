@@ -160,6 +160,8 @@ def hold(db, req, scope, decision, comment):
 
 def finance(db, req, scope, data):
     need(scope, req, "cfo", "financing")
+    data.setdefault("project_id", req.project_id)
+    previous_project = req.project_id
     payment_plan = data.pop("payment_plan", None)
     if payment_plan:
         data["pay_date"] = min(x["pay_date"] for x in payment_plan)
@@ -170,29 +172,39 @@ def finance(db, req, scope, data):
         raise WorkflowError("Сначала CEO должен утвердить вариант закупки")
     if selected:
         data.update(model_name=selected.model_name, price=selected.unit_price)
-        if selected.counterparty_id is not None:
+        if selected.counterparty_id is not None and data["purchase_kind"] != "leasing":
             data["counterparty_id"] = selected.counterparty_id
-    if not data.get("contract_id"):
+    lease = data["purchase_kind"] == "leasing"
+    if lease and not data.get("counterparty_id"):
+        raise WorkflowError("Укажите лизингодателя")
+    if not data.get("contract_id") and not lease:
         raise WorkflowError("Выберите договор для юридического согласования")
     existing = assets.linked_payments(db, req)
     if existing:
         protected = ("price", "counterparty_id", "legal_entity_id", "contract_id", "purchase_kind", "pay_date",
-                     "bank_account_id", "article_id", "lease_payment", "lease_months")
+                     "bank_account_id", "article_id", "lease_payment", "lease_months", "project_id")
         if any(data.get(k) != getattr(req, k) for k in protected):
             raise WorkflowError("По прежнему решению уже есть платежи: условия закупки менять нельзя")
     for key, value in data.items():
         setattr(req, key, value)
+    if req.project_id is not None and req.cost_kind != "invest":
+        req.cost_kind, req.budget_article_id = "invest", None
     assets.validate_decision(db, req)
     if req.cost_kind:
         asset_route.check_cost(db, req)
     if req.needed_on:
         asset_route.recompute(db, req)
-    if req.purchase_kind == "leasing" and not (req.lease_payment and req.lease_months and req.pay_date):
+    if req.project_id != previous_project:
+        assets.event(db, req, scope.user, "project", "Изменён инвестпроект / подпроект при выборе финансирования")
+    if lease and req.contract_id and not (req.lease_payment and req.lease_months and req.pay_date):
         raise WorkflowError("Для лизинга укажите платёж, срок и дату первого платежа")
     from app.services import asset_payment_plan
     asset_payment_plan.save(db, req, payment_plan, scope.user)
     req.financing_by, req.financing_at = scope.user.id, dt.datetime.now(dt.UTC)
     req.legal_approved_by = req.legal_approved_at = None
+    if lease and not req.contract_id:
+        assets.event(db, req, scope.user, "financing_saved", "Финансирование лизинга сохранено; ожидается договор. " + req.funding_source)
+        return
     move(db, req, scope.user, "legal_review", req.funding_source)
 
 
