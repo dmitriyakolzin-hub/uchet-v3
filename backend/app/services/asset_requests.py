@@ -264,9 +264,10 @@ def received_quantity(db: Session, req: AssetRequest) -> int:
 
 def receive(db: Session, req: AssetRequest, user: User, *, received_on: dt.date, quantity: int,
             employee_id: int | None, cfo_id: int | None, warehouse_id: int | None, mol_id: int | None,
-            status: str, discrepancy: str) -> tuple[AssetReceipt, list[AssetItem]]:
-    """Приёмка: сколько пришло (не больше, чем осталось принять); каждая штука — единица имущества с местом, МОЛ
-    и ценой из заявки. Принято всё — заявка «принята», иначе остаётся для следующей приёмки."""
+            status: str, discrepancy: str, document_number: str = "", document_date: dt.date | None = None,
+            supplier_document_id: int | None = None) -> tuple[AssetReceipt, list[AssetItem]]:
+    """Приёмка фактической партии: одна карточка с количеством, местом, МОЛ и ценой штуки из заявки.
+    Прежний маршрут сохраняет поштучные карточки. Остаток принимается отдельной партией."""
     if req.status not in RECEIVABLE:
         raise AssetRequestError(f"Заявка: {ASSET_REQUEST_STATUSES[req.status].lower()} — принимать можно после "
                                 "решения ФД")
@@ -276,18 +277,29 @@ def receive(db: Session, req: AssetRequest, user: User, *, received_on: dt.date,
     if status not in ("stock", "in_use"):
         raise AssetRequestError("После приёмки — «на складе» или «в эксплуатации»")
     _own(db, req, Employee, employee_id, "Кто принял")
+    batch = req.workflow_stage is not None
+    if batch or supplier_document_id is not None:
+        from app.models.asset import AssetRequestDocument
+        if batch and (not document_number.strip() or document_date is None or supplier_document_id is None):
+            raise AssetRequestError("Укажите номер, дату и приложите документ поставщика")
+        document = db.get(AssetRequestDocument, supplier_document_id)
+        if document is None or document.request_id != req.id or document.kind != "supply":
+            raise AssetRequestError("Документ поставщика не найден в этой заявке")
     receipt = AssetReceipt(request_id=req.id, received_on=received_on, employee_id=employee_id, quantity=quantity,
-                           discrepancy=discrepancy, created_by=user.id)
+                           discrepancy=discrepancy, document_number=document_number, document_date=document_date,
+                           supplier_document_id=supplier_document_id, created_by=user.id)
     db.add(receipt)
     db.flush()
     upgraded = None
     if req.purchase_kind == "leasing" and req.lease_payment is not None and req.lease_months:
         upgraded = round_money(req.lease_payment * req.lease_months / req.quantity)  # цена с удорожанием за штуку
     items = []
-    for number in asset_service.next_numbers(db, req.organization_id, quantity):
+    for number in asset_service.next_numbers(db, req.organization_id, 1 if batch else quantity):
         item = AssetItem(
             organization_id=req.organization_id, number=number, name=req.model_name or req.name,
-            category_id=req.category_id, ownership="leasing" if req.purchase_kind == "leasing" else "own",
+            category_id=req.category_id, quantity=quantity if batch else 1,
+            supplier_id=req.counterparty_id if req.purchase_kind != "leasing" else None,
+            ownership="leasing" if req.purchase_kind == "leasing" else "own",
             legal_entity_id=req.legal_entity_id, cfo_id=cfo_id, warehouse_id=warehouse_id, employee_id=mol_id,
             status=status, purchase_price=req.price, upgraded_price=upgraded, acquired_on=received_on,
             note=f"принято по заявке на имущество № {req.number}", receipt_id=receipt.id, created_by=user.id,
@@ -315,8 +327,9 @@ def undo_receipt(db: Session, receipt: AssetReceipt, user: User) -> None:
     """Отменить приёмку: её единицы удаляются, если с ними ещё ничего не делали (не выбыли, нет карточки ОС)."""
     req = db.get(AssetRequest, receipt.request_id)
     items = list(db.scalars(select(AssetItem).where(AssetItem.receipt_id == receipt.id)))
-    if any(i.status == "disposed" or i.fixed_asset_id is not None for i in items):
-        raise AssetRequestError("Часть единиц уже выбыла или стала основным средством — приёмку не отменить")
+    if any(i.status == "disposed" or i.fixed_asset_id is not None or i.accounting is not None
+           or i.accounting_operation_id is not None for i in items):
+        raise AssetRequestError("Часть имущества уже выбыла или поставлена на учёт — сначала отмените её учёт / выбытие")
     for item in items:
         db.delete(item)
     db.delete(receipt)

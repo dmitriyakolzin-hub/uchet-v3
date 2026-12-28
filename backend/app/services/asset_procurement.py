@@ -46,7 +46,7 @@ def permissions(scope, req):
     buyer = admin or req.procurement_employee_id in scope.procurement_own
     cfo = Perm.SUPERVISE in scope.perms
     stage = req.workflow_stage
-    return {"ceo": ceo, "buyer": buyer, "cfo": cfo, "legal": scope.workflow_legal,
+    return {"admin": admin, "ceo": ceo, "buyer": buyer, "cfo": cfo, "legal": scope.workflow_legal,
             "can_act": (stage in ("ceo_review", "offer_review", "waiting", "trash", "rejected") and ceo)
                 or (stage == "selection" and buyer) or (stage == "financing" and cfo)
                 or (stage == "legal_review" and scope.workflow_legal)}
@@ -143,6 +143,7 @@ def review_offer(db, req, scope, decision, offer_id, comment):
             raise WorkflowError("Укажите, что нужно доработать")
         if offer_id is not None:
             offer(db, req, offer_id).rejected = True
+        req.selected_offer_id = req.offer_approved_by = req.offer_approved_at = None
         move(db, req, scope.user, "selection", comment)
     elif decision in ("waiting", "rejected", "trash"):
         if not comment.strip():
@@ -249,7 +250,102 @@ def legal_approve(db, req, scope, comment):
 
 def document_right(scope, req, kind):
     p = permissions(scope, req)
-    return ((kind == "offer" and req.workflow_stage == "selection" and p["buyer"])
+    return ((kind == "supply" and scope.can_receive(req))
+            or (kind == "offer" and req.workflow_stage == "selection" and p["buyer"])
             or (kind in ("contract", "other") and
                 ((req.workflow_stage == "financing" and p["cfo"])
                  or (req.workflow_stage == "legal_review" and p["legal"]))))
+
+
+ROUTE_ORDER = ("draft", "ceo_review", "selection", "offer_review", "financing", "legal_review",
+               "ordered", "shipped", "delivered", "received")
+
+
+def return_targets(req):
+    current = req.resume_stage if req.workflow_stage in ("waiting", "trash", "rejected") else req.workflow_stage
+    return list(ROUTE_ORDER[:ROUTE_ORDER.index(current)]) if current in ROUTE_ORDER else []
+
+
+def return_stage(db, req, scope, target, reason):
+    if not scope.user.is_admin:
+        raise PermissionError("Возвращать на предыдущие этапы может администратор")
+    if target not in return_targets(req):
+        raise WorkflowError("Выберите предыдущий этап заявки")
+    if not reason.strip():
+        raise WorkflowError("Укажите причину возврата")
+    if assets.received_quantity(db, req):
+        raise WorkflowError("По заявке есть приёмки: сначала отмените их, чтобы вернуть этап без изменения имущества")
+    if target in ("selection", "offer_review") and not req.procurement_employee_id:
+        raise WorkflowError("Сначала назначьте закупщика на этапе CEO")
+    rank = ROUTE_ORDER.index(target)
+    if rank <= ROUTE_ORDER.index("selection"):
+        req.selected_offer_id = req.offer_approved_by = req.offer_approved_at = None
+    elif target == "offer_review":
+        req.offer_approved_by = req.offer_approved_at = None
+    if rank <= ROUTE_ORDER.index("financing"):
+        req.financing_by = req.financing_at = None
+    if rank <= ROUTE_ORDER.index("legal_review"):
+        req.legal_approved_by = req.legal_approved_at = None
+        req.legal_comment = ""
+        req.decided_by = req.decided_at = None
+    if rank < ROUTE_ORDER.index("delivered"):
+        req.delivered_on = None
+    req.resume_stage = None
+    move(db, req, scope.user, target, "Возврат администратором: " + reason)
+
+
+def bulk_stage(db, req, scope, target, reason, on):
+    if not (scope.user.is_admin or scope.workflow_role == Role.CEO):
+        raise PermissionError("Массовая смена этапа доступна администратору и CEO")
+    s = req.workflow_stage
+    if s is None:
+        raise WorkflowError("Для прежнего маршрута используйте индивидуальные действия")
+    if s == target:
+        return False
+    if scope.user.is_admin and target in return_targets(req):
+        return_stage(db, req, scope, target, reason)
+    elif target == "ceo_review" and s == "draft":
+        assets.validate(db, req)
+        if req.cost_kind:
+            asset_route.check_cost(db, req)
+        if req.needed_on:
+            asset_route.recompute(db, req)
+        move(db, req, scope.user, target, reason)
+    elif s in ("waiting", "trash", "rejected") and target == req.resume_stage:
+        ceo_decision(db, req, scope, "resume", None, reason)
+    elif target == "selection" and s in ("ceo_review", "waiting", "trash", "rejected"):
+        ceo_decision(db, req, scope, "selection", req.procurement_employee_id, reason)
+    elif s == "offer_review" and target == "selection":
+        review_offer(db, req, scope, "selection", None, reason)
+    elif s == "selection" and target == "offer_review":
+        if db.scalar(select(AssetRequestOffer.id).where(AssetRequestOffer.request_id == req.id,
+                AssetRequestOffer.rejected.is_(False)).limit(1)) is None:
+            raise WorkflowError("Сначала закупщик должен добавить варианты")
+        move(db, req, scope.user, target, reason)
+    elif s == "offer_review" and target == "financing":
+        choices = list(db.scalars(select(AssetRequestOffer).where(AssetRequestOffer.request_id == req.id,
+                          AssetRequestOffer.rejected.is_(False))))
+        chosen = next((o for o in choices if o.id == req.selected_offer_id), None)
+        if chosen is None and len(choices) == 1:
+            chosen = choices[0]
+        if chosen is None:
+            raise WorkflowError("Несколько вариантов: выберите предложение отдельно в заявке")
+        review_offer(db, req, scope, "approve", chosen.id, reason)
+    elif s == "financing" and target == "legal_review" and scope.user.is_admin:
+        data = {k:getattr(req, k) for k in assets.DECISION_FIELDS}
+        data.update(funding_source=req.funding_source, project_id=req.project_id)
+        finance(db, req, scope, data)
+    elif s == "legal_review" and target == "ordered" and scope.user.is_admin:
+        legal_approve(db, req, scope, reason)
+    elif s in ("ordered", "shipped") and target in ("shipped", "delivered"):
+        assets.set_delivery(db, req, scope.user, target, on, None)
+        req.workflow_stage = req.status
+    elif target in ("waiting", "trash", "rejected") and s in ACTIVE:
+        if not reason.strip():
+            raise WorkflowError("Укажите причину решения")
+        req.resume_stage = s
+        move(db, req, scope.user, target, reason)
+    else:
+        raise WorkflowError("Этот переход требует индивидуального решения по текущему маршруту")
+    assets.event(db, req, scope.user, "bulk_stage", "Массовая смена этапа")
+    return True

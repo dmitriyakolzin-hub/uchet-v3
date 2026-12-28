@@ -104,7 +104,7 @@ def account(db: Session, items: list[AssetItem], user: User, *, kind: str, on_da
         for item in items:
             src = source_request(db, item)  # инвестиционная заявка — карточка ОС в её инвестпроекте (21.3)
             fa = FixedAsset(organization_id=org, name=item.name, inventory_number=item.number,
-                            legal_entity_id=item.legal_entity_id, cost=item.purchase_price,
+                            legal_entity_id=item.legal_entity_id, cost=round_money(item.purchase_price * item.quantity),
                             useful_life_months=useful_life_months, cfo_id=item.cfo_id, pl_item_id=depreciation.id,
                             project_id=src.project_id if src is not None and src.cost_kind == "invest" else None)
             db.add(fa)
@@ -115,7 +115,7 @@ def account(db: Session, items: list[AssetItem], user: User, *, kind: str, on_da
                     legal_entity_id=item.legal_entity_id, op_date=on_date,
                     description=f"Поступление основного средства: {item.name} ({item.number})",
                     postings=[PostingIn(debit_account_id=ids["08"], credit_account_id=ids["60.01"],
-                                        amount=item.purchase_price, debit=AnalyticsIn(fixed_asset=fa.id, cfo=item.cfo_id),
+                                        amount=fa.cost, debit=AnalyticsIn(fixed_asset=fa.id, cfo=item.cfo_id),
                                         credit=supplier)]))
                 item.accounting_operation_id = op.id
             if commission_on is not None:
@@ -143,7 +143,7 @@ def account(db: Session, items: list[AssetItem], user: User, *, kind: str, on_da
                 legal_entity_id=entity_id, op_date=on_date, article_id=article.id,
                 description="Малоценка в расход: " + ", ".join(f"{i.name} ({i.number})" for i in group)[:1900],
                 postings=[PostingIn(debit_account_id=ids[expense_account], credit_account_id=ids["60.01"],
-                                    amount=i.purchase_price, debit=AnalyticsIn(cfo=i.cfo_id, pl_item=article.id),
+                                    amount=round_money(i.purchase_price * i.quantity), debit=AnalyticsIn(cfo=i.cfo_id, pl_item=article.id),
                                     credit=supplier) for i in group]))
             for item in group:
                 item.accounting_operation_id = op.id

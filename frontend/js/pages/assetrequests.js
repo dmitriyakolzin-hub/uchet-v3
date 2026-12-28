@@ -8,7 +8,7 @@ import { el, instruction, toast } from "../ui.js";
 import { assetForm as openForm } from "../assetforms.js";
 import { projectFields, projectValue, wireProjectFields } from "../investprojects.js";
 import { loadReferences } from "./journal.js";
-import { procurementUI, PROCUREMENT_COLUMNS, columnStages, procurementColumn } from "./assetprocurement.js";
+import { procurementUI, PROCUREMENT_COLUMNS, PROCUREMENT_STAGES, columnStages, procurementColumn } from "./assetprocurement.js";
 
 // «to_act» — ждут моего решения, «over» — сверх бюджета (рассматриваются отдельно)
 const STATUS_FILTER = [["", "Все"], ["to_act", "Ждут моего действия"], ["over", "Сверх бюджета"],
@@ -28,7 +28,7 @@ const ACTIONS = { created: "создал(а)", edited: "изменил(а)", sub
   financing_saved: "сохранил(а) финансирование, ожидается договор лизинга",
   project: "уточнил(а) инвестпроект / подпроект",
   contract: "указал(а) договор", supplier: "добавил(а) поставщика",
-  delivery: "отметил(а) поставку", received: "принял(а)", receipt_undone: "отменил(а) приёмку",
+  bulk_stage: "изменил(а) этап массово", delivery: "отметил(а) поставку", received: "принял(а)", receipt_undone: "отменил(а) приёмку",
   file: "приложил(а) файл", file_removed: "убрал(а) файл" };
 const idOrNull = (v) => (v ? Number(v) : null);
 const options = (items, label, empty = "— не указано —") => [["", empty], ...items.map((i) => [String(i.id), label(i)])];
@@ -44,24 +44,79 @@ export function assetRequestsTab(box, ctx) {
   let showClosed = false;
   let dragged = null;
   let boardScroll = 0;
-  const filters = { search: "", counterparty_id: "", cfo_id: "", executor_id: "" };
+  const filters = { search: "", counterparty_id: "", cfo_id: "", executor_id: "", project_id:"", subproject_id:"", responsible_id:"", contract_id:"" };
   const filterSelects = new Map();
-  const knownOptions = { counterparty_id: new Map(), cfo_id: new Map(), executor_id: new Map() };
+  const knownOptions = Object.fromEntries(Object.keys(filters).filter(k=>k!=="search").map(k=>[k,new Map()]));
   const can = (perm) => ctx.org().permissions.includes(perm);
   const listBox = el("div");
   const procurement = procurementUI(ctx, load);
+  const selectedIds=new Set();
+  let currentRows=[], selectionCount, selectAll, bulkButton;
+  let toolbarObserver;
+  const canBulk=()=>can("manage_users") || ctx.org().role==="ceo";
+  const selectableRows=()=>currentRows.filter(r=>r.workflow_stage && (viewMode!=="kanban" || showClosed ||
+    !["received","trash","rejected"].includes(procurementColumn(r.workflow_stage)) ||
+    filter===`stage:${procurementColumn(r.workflow_stage)}`));
+  function selectionChanged() {
+    const selectable=selectableRows(), visibleIds=new Set(selectable.map(r=>r.id));
+    for(const id of selectedIds)if(!visibleIds.has(id))selectedIds.delete(id);
+    if(selectionCount) selectionCount.textContent=`Выбрано: ${selectedIds.size}`;
+    if(bulkButton) bulkButton.disabled=!selectedIds.size;
+    if(selectAll) {
+      selectAll.checked=Boolean(selectable.length)&&selectable.every(r=>selectedIds.has(r.id));
+      selectAll.indeterminate=selectedIds.size>0&&!selectAll.checked;
+    }
+    for(const input of box.querySelectorAll("[data-request-select]")) {
+      input.checked=selectedIds.has(Number(input.dataset.requestSelect));
+      input.closest(".kanban-card,tr")?.classList.toggle("request-selected",input.checked);
+    }
+  }
+  function selectionBox(r) {
+    return canBulk() && r.workflow_stage ? el("input",{type:"checkbox",checked:selectedIds.has(r.id),
+      "data-request-select":r.id,"aria-label":`Выбрать заявку № ${r.number}`,onclick:e=>e.stopPropagation(),
+      onchange:e=>{if(e.target.checked)selectedIds.add(r.id);else selectedIds.delete(r.id);selectionChanged();}}) : "";
+  }
+  function bulkStage() {
+    const chosen=selectableRows().filter(r=>selectedIds.has(r.id));
+    if(!chosen.length)return;
+    const isAdmin=can("manage_users");
+    const allowed=isAdmin ? PROCUREMENT_STAGES.filter(([k])=>k!=="received") : PROCUREMENT_STAGES.filter(([k])=>
+      ["ceo_review","selection","offer_review","financing","shipped","delivered","waiting","trash","rejected"].includes(k));
+    const dialog=openForm({title:`Массовая смена этапа (${chosen.length})`,fields:[
+      {name:"stage",label:"Новый этап",type:"select",required:true,options:[["","— выберите —"],...allowed]},
+      {name:"on",label:"Дата доставки",type:"date"},
+      {name:"comment",label:"Комментарий / причина",type:"textarea",required:true}],
+      values:{on:new Date().toISOString().slice(0,10)},
+      extra:el("div",{},el("p",{},`Выбраны заявки: ${chosen.map(r=>`№ ${r.number}`).join(", ")}`),
+        el("p",{class:"muted small"},"Проверяются данные каждой заявки. Если хотя бы одна не готова к переходу, изменения не сохранятся ни по одной. Приёмка с документом поставщика выполняется отдельно.")),
+      submitText:`Изменить этап (${chosen.length})`,onSubmit:async v=>{
+        const result=await api.post(`/api/organizations/${ctx.org().id}/asset-requests/workflow/bulk-stage`,
+          {...v,on:v.stage==="delivered"?v.on||null:null,ids:chosen.map(r=>r.id)});
+        selectedIds.clear(); await load();toast(`Этап изменён: ${result.changed} заявок`);
+      }});
+    const form=dialog.querySelector("form");
+    const toggle=()=>{const show=form.elements.stage.value==="delivered";form.elements.on.hidden=!show;
+      form.elements.on.required=show;form.querySelector('label[for="f-on"]').hidden=!show;};
+    form.elements.stage.addEventListener("change",toggle);toggle();
+  }
 
   function render() {
+    box.classList.add("asset-request-page");
     const ref = ctx.ref();
     for (const [key, items, label] of [
       ["counterparty_id", ref.counterparties, (r) => r.name],
       ["cfo_id", ref.cfos, (r) => ref.cfoLabel.get(r.id)],
       ["executor_id", ref.executors, (r) => r.name],
+      ["project_id", (ref.projects||[]).filter(p=>!p.parent_id), p=>p.name],
+      ["subproject_id", (ref.projects||[]).filter(p=>p.parent_id), p=>p.name],
+      ["responsible_id",ref.employees,e=>e.full_name],
+      ["contract_id",ref.contracts||[],c=>`№ ${c.number}${c.name?` · ${c.name}`:""} · ${ref.counterparties.find(p=>p.id===c.counterparty_id)?.name||""}`],
     ]) for (const item of items ?? []) knownOptions[key].set(String(item.id), label(item));
     const select = (key, title, empty) => {
       const node = el("select", { "aria-label": title });
       filterSelects.set(key, { node, empty });
-      node.addEventListener("change", () => { filters[key] = node.value; load(); });
+      node.addEventListener("change", () => { filters[key] = node.value;
+        if(key==="project_id"){filters.subproject_id="";refreshFilterOptions();} load(); });
       return el("label", { class: "inline" }, `${title} `, node);
     };
     const search = el("input", { type: "search", "aria-label": "Наименование заявки",
@@ -90,6 +145,10 @@ export function assetRequestsTab(box, ctx) {
         + "Для выбора поставщика, МОЛ или закупщика начните вводить название или ФИО и выберите подсказку. "
         + "После её отметки заявка переходит в «Заказано», затем — отгрузка, доставка и приёмка. "
         + "В ожидании сохраняется этап возврата. Ответственный за закупку и МОЛ — отдельные поля. "
+        + "Администратор может вернуть заявку на предыдущий этап с причиной; если есть приёмки, сначала нужно отменить их. "
+        + "Администратор и CEO могут выделить несколько заявок и сменить этап общей кнопкой; проверяются права и готовность каждой заявки. "
+        + "При приёмке обязательны номер, дата и файл документа поставщика. На каждую фактически принятую партию создаётся одна карточка имущества с количеством партии; остаток принимается отдельно. "
+        + "Фильтры проекта, подпроекта, ответственного / МОЛ и договора работают вместе. Шапка и заголовки остаются видны при прокрутке списка. "
         + "PDF, Word, Excel и изображения прикрепляются к вариантам и договору, до 10 МБ на файл. "
         + "Закрытые этапы можно показать переключателем; доступен также вид таблицы."),
       el("div", { class: "filters" },
@@ -107,6 +166,10 @@ export function assetRequestsTab(box, ctx) {
         select("counterparty_id", "Поставщик", "Все поставщики"),
         select("cfo_id", "ЦФО", "Все ЦФО"),
         select("executor_id", "ЦФУ", "Все ЦФУ"),
+        select("project_id","Проект","Все проекты"),
+        select("subproject_id","Подпроект","Все подпроекты"),
+        select("responsible_id","Ответственный / МОЛ","Все ответственные"),
+        select("contract_id","Договор","Все договоры"),
         el("button", { type: "button", class: "secondary", onclick: () => {
           clearTimeout(searchTimer);
           for (const key of Object.keys(filters)) filters[key] = "";
@@ -115,7 +178,24 @@ export function assetRequestsTab(box, ctx) {
         } }, "Сбросить фильтры")),
       listBox,
     );
+    const controls=[...box.children].filter(node=>node.classList.contains("filters"));
+    const toolbar=el("div",{class:"asset-request-toolbar"});
+    controls[0].before(toolbar);controls.forEach(node=>toolbar.append(node));
+    const workspace=el("div",{class:"asset-request-workspace"});
+    toolbar.before(workspace);workspace.append(toolbar,listBox);
+    toolbarObserver?.disconnect();
+    toolbarObserver=new ResizeObserver(()=>box.style.setProperty("--asset-toolbar-height",`${toolbar.offsetHeight}px`));
+    toolbarObserver.observe(toolbar);
+    if(canBulk()) {
+      selectionCount=el("span",{});
+      selectAll=el("input",{type:"checkbox","aria-label":"Выбрать все показанные заявки",onchange:e=>{
+        selectedIds.clear();if(e.target.checked)selectableRows().forEach(r=>selectedIds.add(r.id));selectionChanged();}});
+      bulkButton=el("button",{type:"button",disabled:!selectedIds.size,onclick:bulkStage},"Изменить этап выбранных…");
+      toolbar.append(el("div",{class:"asset-bulk-toolbar"},el("label",{class:"check"},selectAll," Выбрать все показанные"),
+        selectionCount,bulkButton,el("button",{type:"button",class:"secondary",onclick:()=>{selectedIds.clear();selectionChanged();}},"Снять выделение")));
+    }
     refreshFilterOptions();
+    selectionChanged();
   }
 
   function refreshFilterOptions(rows = []) {
@@ -123,9 +203,14 @@ export function assetRequestsTab(box, ctx) {
       for (const [key, name] of [["counterparty_id", "counterparty_name"], ["cfo_id", "cfo_name"], ["executor_id", "executor_name"]]) {
         if (r[key] != null) knownOptions[key].set(String(r[key]), r[name]);
       }
+      for(const [key,name] of [["procurement_employee_id","procurement_employee_name"],["employee_id","employee_name"]])
+        if(r[key]!=null)knownOptions.responsible_id.set(String(r[key]),r[name]);
+      if(r.contract_id!=null && !knownOptions.contract_id.has(String(r.contract_id))) knownOptions.contract_id.set(String(r.contract_id),r.contract_name);
     }
     for (const [key, { node, empty }] of filterSelects) {
-      const items = [["", empty], ...[...knownOptions[key]].sort((a, b) => a[1].localeCompare(b[1], "ru"))];
+      const entries=[...knownOptions[key]].filter(([v])=>key!=="subproject_id" || !filters.project_id ||
+        String(ctx.ref().projects?.find(p=>String(p.id)===v)?.parent_id)===filters.project_id);
+      const items = [["", empty], ...entries.sort((a, b) => a[1].localeCompare(b[1], "ru"))];
       node.replaceChildren(...items.map(([v, t]) => el("option", { value: v, selected: v === filters[key] }, t)));
     }
   }
@@ -187,17 +272,21 @@ export function assetRequestsTab(box, ctx) {
       return;
     }
     if (version !== loadVersion || orgId !== ctx.org().id) return;
+    currentRows=rows;
+    for(const id of selectedIds) if(!rows.some(r=>r.id===id))selectedIds.delete(id);
+    selectionChanged();
     refreshFilterOptions(rows);
     if (viewMode === "kanban") { renderKanban(rows); return; }
     if (!rows.length) {
       listBox.replaceChildren(el("p", { class: "muted" }, p.size ? "По выбранным фильтрам заявок нет." : "Заявок пока нет."));
       return;
     }
-    listBox.replaceChildren(filter === "over" ? overSummary(rows) : "", el("table", { class: "recon requests asset-requests" },
-      el("thead", {}, el("tr", {}, ...["№", "Дата", "Что нужно", "ЦФО", "Когда нужно", "Поставщик", "Закупка", "Сумма", "Бюджет", "Поставка", "Статус", "Действие"]
+    listBox.replaceChildren(filter === "over" ? overSummary(rows) : "", el("div",{class:"asset-request-table"},el("table", { class: "recon requests asset-requests" },
+      el("thead", {}, el("tr", {}, ...[...(canBulk()?["Выбор"]:[]),"№", "Дата", "Что нужно", "ЦФО", "Когда нужно", "Поставщик", "Закупка", "Сумма", "Бюджет", "Поставка", "Статус", "Действие"]
         .map((t) => el("th", {}, t)))),
       el("tbody", {}, ...rows.map((r) => {
         const tr = el("tr", { "data-number": r.number },
+          canBulk() ? el("td",{},selectionBox(r)) : "",
           el("td", {}, String(r.number)),
           el("td", {}, ruDate(r.created_at.slice(0, 10))),
           el("td", {}, `${r.name} × ${r.quantity}`, r.model_name && r.model_name !== r.name ? el("div", { class: "muted small" }, r.model_name) : ""),
@@ -213,9 +302,10 @@ export function assetRequestsTab(box, ctx) {
             r.lease_pending ? el("div", { class: "lease-pending small" }, "ждём договор лизинга") : "",
             r.step_title ? el("div", { class: "muted small" }, `у: ${r.step_title}`) : ""),
           el("td", { class: "req-actions" }, actions(r)));
-        tr.addEventListener("click", (e) => { if (!e.target.closest("select, button")) openCard(r); });
+        tr.addEventListener("click", (e) => { if (!e.target.closest("select, button, input, label")) openCard(r); });
         return tr;
-      }))));
+      })))));
+    selectionChanged();
   }
 
   function renderKanban(rows) {
@@ -223,9 +313,14 @@ export function assetRequestsTab(box, ctx) {
     const columns = PROCUREMENT_COLUMNS.filter(([key]) => showClosed || !closed.has(key) || filter === `stage:${key}`);
     boardScroll = listBox.querySelector(".asset-kanban")?.scrollLeft ?? boardScroll;
     const board = el("div", {class:"asset-kanban",tabindex:"0", "aria-label":"Канбан заявок на имущество"});
+    const track=el("div",{class:"asset-kanban-track"});board.append(track);
     const dropAction = (r,key) => {
       const s=r.workflow_stage,p=r.workflow_permissions||{};
       if (key===procurementColumn(s)) return null;
+      if(p.admin) {
+        const earlier=(r.return_stages||[]).filter(stage=>procurementColumn(stage)===key);
+        if(earlier.length)return ["wf-return",earlier.at(-1)];
+      }
       if(s==="draft" && key==="ceo" && r.can_edit) return ["submit"];
       if(s==="ceo_review" && key==="selection" && p.ceo) return ["wf-ceo","selection"];
       if(s==="selection" && key==="ceo" && p.buyer) return ["wf-submit"];
@@ -250,13 +345,13 @@ export function assetRequestsTab(box, ctx) {
         ondragover:e=>{if(dragged && dropAction(dragged,key)){e.preventDefault();e.dataTransfer.dropEffect="move";e.currentTarget.classList.add("drop-target");}},
         ondragleave:e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.classList.remove("drop-target");},
         ondrop:e=>{e.preventDefault();e.currentTarget.classList.remove("drop-target");const r=dragged;dragged=null;const a=r&&dropAction(r,key);
-          if(!a)return; if(a[0].startsWith("wf-"))procurement.run(r,a[0],{decision:a[1]});else run(r,a[0]);}},
+          if(!a)return; if(a[0].startsWith("wf-"))procurement.run(r,a[0],{decision:a[1],stage:a[1]});else run(r,a[0]);}},
         el("h2",{},title,el("span",{class:"kanban-count"},String(group.length))),
         ...group.map(r => el("article",{class:"kanban-card","data-number":r.number,draggable:"true",
           ondragstart:e=>{dragged=r;e.dataTransfer.setData("text/plain",String(r.id));e.dataTransfer.effectAllowed="move";
-            for(const c of board.children)c.classList.toggle("drop-available",Boolean(dropAction(r,c.dataset.column)));},
-          ondragend:()=>{dragged=null;for(const c of board.children)c.classList.remove("drop-available","drop-target");}},
-          el("div",{class:"kanban-meta"},`№ ${r.number} · ${ruDate(r.created_at.slice(0,10))}`),
+            for(const c of track.children)c.classList.toggle("drop-available",Boolean(dropAction(r,c.dataset.column)));},
+          ondragend:()=>{dragged=null;for(const c of track.children)c.classList.remove("drop-available","drop-target");}},
+          el("div",{class:"kanban-meta"},selectionBox(r),` № ${r.number} · ${ruDate(r.created_at.slice(0,10))}`),
           ["ceo","funding"].includes(key) ? el("span",{class:"badge"},r.workflow_stage==="ceo_review" ? "Направление в подбор" :
             r.workflow_stage==="offer_review" ? "Утверждение варианта" : r.workflow_stage==="financing" ? "Решение CFO" : "Ожидает юристов ЦФУ 2.5") : "",
           el("button",{type:"button",class:"kanban-title",onclick:()=>openCard(r)},`${r.name} × ${r.quantity}`),
@@ -271,7 +366,7 @@ export function assetRequestsTab(box, ctx) {
           r.selected_offer_id ? el("span",{class:"badge"},"Вариант выбран") : "",
           el("div",{class:"kanban-actions"},actions(r)))),
         !group.length ? el("p",{class:"muted small"},"Нет заявок") : "");
-      column.dataset.column=key;board.append(column);
+      column.dataset.column=key;track.append(column);
     }
     const scroll = direction => board.scrollBy({left:direction*Math.max(300,board.clientWidth*.8),behavior:"smooth"});
     board.addEventListener("scroll",()=>{boardScroll=board.scrollLeft;});
@@ -283,6 +378,7 @@ export function assetRequestsTab(box, ctx) {
         el("button",{type:"button",class:"secondary",onclick:()=>scroll(1),"aria-label":"Прокрутить канбан вправо"},"Вправо →")),
       !rows.length ? el("p",{class:"muted"},"По выбранным фильтрам заявок нет.") : "",board);
     board.scrollLeft=boardScroll;
+    selectionChanged();
   }
 
   function budgetBadge(r) {
@@ -546,11 +642,17 @@ export function assetRequestsTab(box, ctx) {
   function receive(r) {
     const ref = ctx.ref();
     const left = r.quantity - r.received_quantity;
+    let documentId=null;
+    const documentFile=el("input",{type:"file",required:Boolean(r.workflow_stage),accept:".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png",
+      "aria-label":"Файл документа поставщика"});
+    documentFile.addEventListener("change",()=>{documentId=null;});
     openForm({
       title: `Приёмка по заявке № ${r.number}: ${r.model_name || r.name}`,
       fields: [
         { name: "received_on", label: "Дата приёмки", type: "date", required: true },
         { name: "quantity", label: `Сколько принято (осталось принять: ${left})`, type: "number", required: true },
+        ...(r.workflow_stage ? [{name:"document_number",label:"Номер документа поставщика",required:true},
+          {name:"document_date",label:"Дата документа поставщика",type:"date",required:true}] : []),
         { name: "employee_id", label: "Кто принял", type: "select", options: options(ref.employees, (e) => e.full_name) },
         { name: "cfo_id", label: "Место (ЦФО)", type: "select", options: options(ref.cfos, (c) => ref.cfoLabel.get(c.id)) },
         { name: "warehouse_id", label: "Склад", type: "select", options: options(ref.warehouses, (w) => w.name) },
@@ -561,14 +663,22 @@ export function assetRequestsTab(box, ctx) {
       values: { received_on: new Date().toISOString().slice(0, 10), quantity: String(left), employee_id: String(r.employee_id ?? ""),
         cfo_id: String(r.cfo_id ?? ""), mol_id: String(r.employee_id ?? ""), status: "stock" },
       submitText: "Принять",
+      extra:r.workflow_stage ? el("div",{},el("p",{class:"muted small"},"Создастся одна карточка имущества на принятую партию. Остаток заявки можно принять отдельно."),
+        el("label",{},"Документ поставщика — обязательный файл до 10 МБ",documentFile)) : null,
       onSubmit: async (v) => {
+        if (r.workflow_stage && !documentId) {
+          const file=documentFile.files[0];
+          if (!file) throw new Error("Приложите документ поставщика");
+          documentId=(await api.upload(`/api/asset-requests/${r.id}/workflow/files?kind=supply&filename=${encodeURIComponent(file.name)}`,file)).id;
+        }
         const res = await api.post(`/api/asset-requests/${r.id}/receive`, {
           received_on: v.received_on, quantity: Number(v.quantity), employee_id: idOrNull(v.employee_id),
           cfo_id: idOrNull(v.cfo_id), warehouse_id: idOrNull(v.warehouse_id), mol_id: idOrNull(v.mol_id),
           status: v.status, discrepancy: v.discrepancy ?? "",
+          document_number:v.document_number||"",document_date:v.document_date||null,supplier_document_id:documentId,
         });
         const numbers = res.receipts.at(-1)?.numbers ?? [];
-        toast(`Принято: ${numbers.length} шт. (${numbers[0]}${numbers.length > 1 ? ` — ${numbers.at(-1)}` : ""}) — в реестре имущества`);
+        toast(`Принято: ${v.quantity} шт., карточек: ${numbers.length} (${numbers[0]}${numbers.length > 1 ? ` — ${numbers.at(-1)}` : ""}) — в реестре имущества`);
         await load();
       },
     });
@@ -744,6 +854,9 @@ export function assetRequestsTab(box, ctx) {
         `${ruDate(x.received_on)} — ${x.quantity} шт.${x.employee_name ? `, принял(а) ${x.employee_name}` : ""}: `
           + `${x.numbers[0] ?? ""}${x.numbers.length > 1 ? ` — ${x.numbers.at(-1)}` : ""}`,
         x.discrepancy ? el("div", { class: "muted small" }, `Расхождения: ${x.discrepancy}`) : "",
+        x.document_number ? el("p",{},`Документ поставщика № ${x.document_number}${x.document_date ? ` от ${ruDate(x.document_date)}` : ""}`) : "",
+        x.supplier_document_id ? el("button",{type:"button",class:"link",onclick:()=>api.download(`/api/asset-request-documents/${x.supplier_document_id}`,x.supplier_document_name)
+          .catch(e=>toast(e.message,"error"))},x.supplier_document_name) : "",
         el("div", { class: "asset-files" },
           ...x.files.map((f) => el("button", { type: "button", class: "link", onclick: () => api.download(`/api/asset-receipt-files/${f.id}`, f.filename)
             .catch((err) => toast(err.message, "error")) }, f.filename)),
@@ -793,6 +906,7 @@ export function assetRequestsTab(box, ctx) {
       clearTimeout(searchTimer);
       organizationId = ctx.org().id;
       filter = ""; mine = false;
+      selectedIds.clear();currentRows=[];
       for (const key of Object.keys(filters)) filters[key] = "";
       for (const items of Object.values(knownOptions)) items.clear();
     }

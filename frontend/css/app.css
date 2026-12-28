@@ -630,6 +630,18 @@ table.recon thead th, .table-scroll thead th, .item-lines thead th {
 .kanban-card[draggable="true"]:active { cursor:grabbing; }
 .kanban-column.drop-available { outline:2px dashed #93c5fd; outline-offset:-3px; }
 .kanban-column.drop-target { background:#dbeafe; outline:3px solid #2563eb; }
+#view:has(.asset-request-page:not([hidden])) { display:flex; flex-direction:column; }
+#view > div:has(> .asset-request-page:not([hidden])) { display:flex; flex-direction:column; flex:1; }
+.asset-request-page { flex:1; }
+.asset-request-workspace { position:sticky; top:0; }
+.asset-request-toolbar { position:relative; z-index:25; background:var(--surface,#fff); padding:8px 0; border-bottom:1px solid #dbe3ec; }
+.asset-bulk-toolbar { display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:6px 0; }
+.asset-request-table { max-height:max(220px,calc(100dvh - var(--asset-toolbar-height,300px) - 80px)); overflow:auto; }
+.asset-request-table thead th { position:sticky; top:0; z-index:4; background:var(--surface,#fff); }
+.asset-kanban { display:block; max-height:max(220px,calc(100dvh - var(--asset-toolbar-height,300px) - 80px)); overflow:auto; }
+.asset-kanban-track { display:flex; gap:14px; align-items:stretch; min-width:max-content; }
+.kanban-column h2 { position:sticky; top:0; z-index:4; padding-top:8px; background:#f1f5f9; }
+.request-selected { outline:2px solid #2563eb; outline-offset:-2px; }
 .payment-plan-editor { overflow-x:auto; margin:14px 0; }
 .payment-plan-editor input { min-width:125px; width:100%; }
 .allocation-row { display:flex; justify-content:space-between; gap:12px; margin:10px 0; }
