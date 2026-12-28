@@ -111,7 +111,7 @@ export function openOperation({ ref, org, op, perms, onChanged, opening = false,
         // только договоры выбранного контрагента (нет контрагента — выбрать можно только «без договора»)
         return ref.contracts
           .filter((c) => c.counterparty_id === counterpartyId && (!entityId || c.legal_entity_id === entityId))
-          .map((c) => [String(c.id), `№ ${c.number}${c.contract_date ? " от " + c.contract_date.split("-").reverse().join(".") : ""} — ${ref.counterpartyName.get(c.counterparty_id) ?? ""}`]);
+          .map((c) => [String(c.id), `№ ${c.number}${c.contract_date ? " от " + c.contract_date.split("-").reverse().join(".") : ""}${c.name ? ` · ${c.name}` : ""} — ${ref.counterpartyName.get(c.counterparty_id) ?? ""}`]);
       case "employee":
         return ref.employees.map((e) => [String(e.id), e.full_name]);
       case "nomenclature":
