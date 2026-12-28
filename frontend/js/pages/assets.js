@@ -179,14 +179,15 @@ export async function renderAssets(view) {
 
   async function loadRef() {
     const o = `/api/organizations/${org.id}`;
-    const [entities, cfos, warehouses, employees, categories, executors, contracts, counterparties, pledges] = await Promise.all([
+    const [entities, cfos, warehouses, employees, categories, executors, contracts, counterparties, pledges, projects] = await Promise.all([
       api.get(`${o}/legal-entities`), api.get(`${o}/cfos`), api.get(`${o}/warehouses`), api.get(`${o}/employees`),
       api.get(`${o}/asset-categories`), api.get(`${o}/executors`), api.get(`${o}/contracts`),
       api.get(`${o}/counterparties`).catch(() => []), api.get(`${o}/asset-pledges`).catch(() => []),
+      api.get(`${o}/investment-projects`),
     ]);
     const names = new Map(cfos.map((c) => [c.id, c.name]));
     const cfoLabel = new Map(cfos.map((c) => [c.id, String(c.path).split(".").map((id) => names.get(Number(id))).join(" / ")]));
-    ref = { entities, cfos: cfos.filter((c) => c.is_active), cfoLabel, warehouses: warehouses.filter((w) => w.is_active),
+    ref = { entities, projects, contracts, cfos: cfos.filter((c) => c.is_active), cfoLabel, warehouses: warehouses.filter((w) => w.is_active),
       employees: employees.filter((e) => e.is_active), categories: categories.filter((c) => c.is_active),
       executors: executors.filter((e) => e.is_active),
       counterparties: counterparties.filter((c) => c.is_active),

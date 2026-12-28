@@ -332,6 +332,9 @@ class AssetReceipt(Base):
     received_on: Mapped[date] = mapped_column(Date)
     employee_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id", ondelete="RESTRICT"))  # кто принял
     quantity: Mapped[int] = mapped_column(BigInteger)
+    document_number: Mapped[str] = mapped_column(String(100), default="", server_default="")
+    document_date: Mapped[date | None] = mapped_column(Date)
+    supplier_document_id: Mapped[int | None] = mapped_column(ForeignKey("asset_request_documents.id", ondelete="RESTRICT"))
     discrepancy: Mapped[str] = mapped_column(String(2000), default="", server_default="")
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

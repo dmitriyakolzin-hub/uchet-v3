@@ -15,7 +15,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field, StringConstraints
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -179,6 +179,7 @@ class StepOut(BaseModel):
 
 class RequestOut(BaseModel):
     workflow_stage: str | None = None
+    return_stages: list[str] = []
     procurement_employee_id: int | None = None
     procurement_employee_name: str = ""
     workflow_permissions: dict[str, bool] = {}
@@ -270,6 +271,10 @@ class ReceiptOut(BaseModel):
     received_on: dt.date
     employee_name: str
     quantity: int
+    document_number: str = ""
+    document_date: dt.date | None = None
+    supplier_document_id: int | None = None
+    supplier_document_name: str = ""
     discrepancy: str
     numbers: list[str]
     files: list[ReceiptFileOut] = []
@@ -278,6 +283,9 @@ class ReceiptOut(BaseModel):
 class ReceiveIn(BaseModel):
     received_on: dt.date
     quantity: Annotated[int, Field(ge=1, le=asset_service.MAX_COUNT)]
+    document_number: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] = ""
+    document_date: dt.date | None = None
+    supplier_document_id: int | None = None
     employee_id: int | None = None  # кто принял
     cfo_id: int | None = None  # место
     warehouse_id: int | None = None
@@ -439,10 +447,14 @@ def _out(db: Session, requests: list[AssetRequest], scope: Scope) -> list[Reques
                                    AssetReceiptFile.size).where(AssetReceiptFile.receipt_id.in_(rids))).all():
             files.setdefault(f.receipt_id, []).append(ReceiptFileOut(id=f.id, filename=f.filename, size=f.size))
         receivers = _names(db, Employee, [x.employee_id for x in receipt_rows], lambda e: e.full_name)
+        from app.models.asset import AssetRequestDocument
+        supplier_docs = _names(db, AssetRequestDocument, [x.supplier_document_id for x in receipt_rows], lambda d:d.filename)
         for x in receipt_rows:
             receipts.setdefault(x.request_id, []).append(ReceiptOut(
                 id=x.id, received_on=x.received_on, employee_name=receivers.get(x.employee_id, ""),
                 quantity=x.quantity, discrepancy=x.discrepancy, numbers=numbers.get(x.id, []),
+                document_number=x.document_number, document_date=x.document_date,
+                supplier_document_id=x.supplier_document_id, supplier_document_name=supplier_docs.get(x.supplier_document_id,""),
                 files=files.get(x.id, [])))
     rows = []
     for r in requests:
@@ -458,7 +470,8 @@ def _out(db: Session, requests: list[AssetRequest], scope: Scope) -> list[Reques
         steps = list(r.route or [])
         done = r.step if r.status == "pending" else (len(steps) if r.status not in service.EDITABLE else 0)
         rows.append(RequestOut(
-            workflow_stage=r.workflow_stage, procurement_employee_id=r.procurement_employee_id,
+            workflow_stage=r.workflow_stage, return_stages=workflow.return_targets(r) if scope.user.is_admin else [],
+            procurement_employee_id=r.procurement_employee_id,
             procurement_employee_name=employees.get(r.procurement_employee_id, ""),
             workflow_permissions=workflow.permissions(scope, r) if r.workflow_stage else {},
             selected_offer_id=r.selected_offer_id, funding_source=r.funding_source,
@@ -541,6 +554,7 @@ def list_requests(organization_id: int, user: CurrentUser, db: DbSession,
                   budget: Literal["within", "over"] | None = None, to_act: bool = False,
                   project_id: int | None = None, counterparty_id: int | None = None,
                   cfo_id: int | None = None, executor_id: int | None = None,
+                  subproject_id: int | None = None, responsible_id: int | None = None, contract_id: int | None = None,
                   search: Annotated[str, Query(max_length=255)] = "", stage: str | None = None):
     """budget=over — заявки сверх бюджета (рассматриваются отдельно); to_act — ждут действия пользователя."""
     scope = Scope(db, user, organization_id)
@@ -548,13 +562,18 @@ def list_requests(organization_id: int, user: CurrentUser, db: DbSession,
     if stage:
         query = query.where(AssetRequest.workflow_stage.in_(stage.split(",")))
     for model, value, title in ((Counterparty, counterparty_id, "Поставщик"),
-                                (Cfo, cfo_id, "ЦФО"), (Executor, executor_id, "ЦФУ")):
+                                (Cfo, cfo_id, "ЦФО"), (Executor, executor_id, "ЦФУ"),
+                                (Employee, responsible_id, "Ответственный"), (Contract, contract_id, "Договор")):
         if value is not None:
             item = db.get(model, value)
             if item is None or item.organization_id != organization_id:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"{title} не найден")
     if counterparty_id is not None:
         query = query.where(AssetRequest.counterparty_id == counterparty_id)
+    if responsible_id is not None:
+        query = query.where(or_(AssetRequest.procurement_employee_id == responsible_id, AssetRequest.employee_id == responsible_id))
+    if contract_id is not None:
+        query = query.where(AssetRequest.contract_id == contract_id)
     if cfo_id is not None:
         query = query.where(AssetRequest.cfo_id.in_(branch_ids(db, cfo_id)))
     if executor_id is not None:
@@ -568,6 +587,13 @@ def list_requests(organization_id: int, user: CurrentUser, db: DbSession,
         except ValueError as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
         query = query.where(AssetRequest.project_id.in_(project_branch_ids(db, project_id)))
+    if subproject_id is not None:
+        sub = db.get(InvestmentProject, subproject_id)
+        if sub is None or sub.organization_id != organization_id or sub.parent_id is None:
+            raise HTTPException(404, detail="Подпроект не найден")
+        if project_id is not None and sub.parent_id != project_id:
+            raise HTTPException(422, detail="Подпроект относится к другому проекту")
+        query = query.where(AssetRequest.project_id == subproject_id)
     if status_:
         query = query.where(AssetRequest.status.in_(status_.split(",")))
     if mine:
@@ -693,12 +719,17 @@ def get_request(request_id: int, user: CurrentUser, db: DbSession):
 @router.put("/asset-requests/{request_id}", response_model=RequestOut)
 def update_request(request_id: int, body: RequestIn, user: CurrentUser, db: DbSession):
     req, scope = _request(db, user, request_id)
+    req = db.scalar(select(AssetRequest).where(AssetRequest.id == req.id).with_for_update().execution_options(populate_existing=True))
     if req.workflow_stage is not None and req.workflow_stage != "draft":
         raise HTTPException(422, detail="Править исходную заявку можно только в черновике")
     if not scope.can_edit(req):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Править заявку может её автор или финансовый директор")
     _status(req, *service.EDITABLE)
-    for key, value in _place(db, scope, req.organization_id, body.model_dump()).items():
+    data = _place(db, scope, req.organization_id, body.model_dump())
+    if service.linked_payments(db, req) and any(data[k] != getattr(req,k) for k in
+            ("quantity", "legal_entity_id", "project_id", "cost_kind")):
+        raise HTTPException(422, detail="По заявке есть платежи: количество, юрлицо и проект изменять нельзя")
+    for key, value in data.items():
         setattr(req, key, value)
     req.status = "draft"
     service.event(db, req, user, "edited")
@@ -1067,8 +1098,9 @@ def request_events(request_id: int, user: CurrentUser, db: DbSession):
 
 @router.post("/asset-requests/{request_id}/receive", response_model=RequestOut)
 def receive(request_id: int, body: ReceiveIn, user: CurrentUser, db: DbSession):
-    """Приёмка: каждая принятая штука становится единицей имущества (место, МОЛ, цена — из заявки и формы)."""
+    """Приёмка партии с документом поставщика, местом, МОЛ и количеством из формы."""
     req, scope = _request(db, user, request_id)
+    req = db.scalar(select(AssetRequest).where(AssetRequest.id == req.id).with_for_update().execution_options(populate_existing=True))
     if not scope.can_receive(req):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
     _run(db, lambda: service.receive(db, req, user, **body.model_dump()))
@@ -1088,6 +1120,7 @@ def _receipt(db: Session, user: User, receipt_id: int) -> tuple[AssetReceipt, As
 @router.delete("/asset-receipts/{receipt_id}", response_model=RequestOut)
 def undo_receipt(receipt_id: int, user: CurrentUser, db: DbSession):
     receipt, req, scope = _receipt(db, user, receipt_id)
+    req = db.scalar(select(AssetRequest).where(AssetRequest.id == req.id).with_for_update().execution_options(populate_existing=True))
     _need(scope, Perm.ASSETS_EDIT)
     _run(db, lambda: service.undo_receipt(db, receipt, user))
     if req.workflow_stage is not None:

@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.api.asset_requests import DecisionIn, FILE_TYPES, MAX_FILE_BYTES, Scope, _request, _run, _save
+from app.api.asset_requests import DecisionIn, FILE_TYPES, MAX_FILE_BYTES, Scope, _request, _run, _save, _out
 from app.api.deps import CurrentUser, DbSession
 from app.models import AssetRequest, Contract, Counterparty, Currency, PaymentRequest, User
 from app.schemas.reference import ContractOut, CounterpartyCreate, CounterpartyOut
@@ -86,6 +86,17 @@ class NewContractIn(BaseModel):
     contract_date: dt.date | None = None
     name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)] = ""
     currency_id: int
+
+
+class StageIn(BaseModel):
+    stage: Literal["draft", "ceo_review", "selection", "offer_review", "financing", "legal_review",
+                   "ordered", "shipped", "delivered", "waiting", "trash", "rejected"]
+    comment: Reason = ""
+    on: dt.date | None = None
+
+
+class BulkStageIn(StageIn):
+    ids: Annotated[list[Annotated[int, Field(gt=0)]], Field(min_length=1, max_length=200)]
 
 
 class AllocationPart(BaseModel):
@@ -247,6 +258,37 @@ def legal_approve(request_id: int, body: LegalApprovalIn, user: CurrentUser, db:
     return _save(db, req, scope)
 
 
+@router.post("/asset-requests/{request_id}/workflow/return")
+def return_stage(request_id: int, body: StageIn, user: CurrentUser, db: DbSession):
+    req, scope = locked(db, user, request_id)
+    _run(db, lambda: flow.return_stage(db, req, scope, body.stage, body.comment))
+    return _save(db, req, scope)
+
+
+@router.post("/organizations/{org_id}/asset-requests/workflow/bulk-stage")
+def bulk_stage(org_id: int, body: BulkStageIn, user: CurrentUser, db: DbSession):
+    scope = Scope(db, user, org_id)
+    if not (user.is_admin or scope.workflow_role == "ceo"):
+        raise HTTPException(403, detail="Массовая смена этапа доступна администратору и CEO")
+    if len(set(body.ids)) != len(body.ids):
+        raise HTTPException(422, detail="Заявка указана повторно")
+    rows = list(db.scalars(select(AssetRequest).where(AssetRequest.organization_id == org_id,
+        AssetRequest.id.in_(body.ids)).order_by(AssetRequest.id).with_for_update().execution_options(populate_existing=True)))
+    if len(rows) != len(body.ids) or any(not scope.visible(r) for r in rows):
+        raise HTTPException(404, detail="Часть заявок не найдена в этой организации")
+    changed = 0
+    def apply():
+        nonlocal changed
+        for req in rows:
+            try:
+                changed += int(flow.bulk_stage(db, req, scope, body.stage, body.comment, body.on))
+            except (flow.WorkflowError, assets.AssetRequestError, flow.asset_route.RouteError) as exc:
+                raise flow.WorkflowError(f"Заявка № {req.number}: {exc}. Изменения не сохранены ни по одной заявке") from None
+    _run(db, apply)
+    db.commit()
+    return {"changed":changed, "requests":_out(db, rows, scope)}
+
+
 @router.post("/asset-requests/{request_id}/workflow/contract")
 def set_contract(request_id: int, body: LegalContractIn, user: CurrentUser, db: DbSession):
     req, scope = locked(db, user, request_id)
@@ -301,7 +343,7 @@ def new_supplier(request_id: int, body: CounterpartyCreate, user: CurrentUser, d
 
 @router.post("/asset-requests/{request_id}/workflow/files", status_code=201)
 async def upload(request_id: int, filename: Annotated[str, Query(min_length=1, max_length=255)],
-                 kind: Literal["offer", "contract", "other"], request: Request, user: CurrentUser, db: DbSession,
+                 kind: Literal["offer", "contract", "other", "supply"], request: Request, user: CurrentUser, db: DbSession,
                  offer_id: int | None = None):
     req, scope = locked(db, user, request_id)
     if not flow.document_right(scope, req, kind):
@@ -328,7 +370,8 @@ async def upload(request_id: int, filename: Annotated[str, Query(min_length=1, m
           content_type=content_type, data=b"".join(chunks), size=size, uploaded_by=user.id)
     db.add(file)
     db.flush()
-    assets.event(db, req, user, "file", f"{filename}" + (f"; вариант № {offer_id}" if offer_id else "; договор"))
+    assets.event(db, req, user, "file", f"{filename}" + (f"; вариант № {offer_id}" if offer_id else
+        "; документ поставщика" if kind == "supply" else "; договор"))
     file_id = file.id
     db.commit()
     return {"id": file_id, "filename": filename}

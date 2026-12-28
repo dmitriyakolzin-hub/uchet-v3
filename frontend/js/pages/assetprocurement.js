@@ -28,6 +28,7 @@ export function procurementUI(ctx, reload) {
   function actions(r) {
     const p = r.workflow_permissions, s = r.workflow_stage;
     const list = [["wf-details", "Предложения и договоры…"]];
+    if (p.admin && r.return_stages?.length) list.push(["wf-return", "Вернуть на предыдущий этап…"]);
     if (p.cfo && !["trash","rejected"].includes(s)) list.push(["wf-planning", "Срок поставки и план оплат…"]);
     if (["ceo_review", "waiting", "trash", "rejected"].includes(s) && p.ceo) list.push(["wf-ceo", "Решение CEO…"]);
     if (s === "selection" && p.buyer) list.push(["wf-offer", "+ Вариант закупки…"], ["wf-submit", "Передать варианты CEO"]);
@@ -40,6 +41,11 @@ export function procurementUI(ctx, reload) {
     Promise.resolve(execute(r, action, defaults)).catch(e => toast(e.message, "error"));
   }
   async function execute(r, action, defaults) {
+    if (action === "wf-return") return openForm({title:`Возврат заявки № ${r.number}`,fields:[
+      {name:"stage",label:"Вернуть на этап",type:"select",required:true,options:PROCUREMENT_STAGES.filter(([key])=>r.return_stages.includes(key))},
+      {name:"comment",label:"Причина возврата",type:"textarea",required:true}],values:{stage:defaults.stage},
+      extra:el("p",{class:"muted small"},"Оплаты, договоры и файлы сохраняются. Если имущество уже принято, сначала отмените приёмку. Условия существующих оплат защищены от изменения."),
+      submitText:"Вернуть заявку",onSubmit:v=>post(r,"return",v)});
     if (action === "wf-planning") {
       const data = await api.get(endpoint(r));
       const plan = paymentEditor(data.payment_plan);
@@ -273,6 +279,7 @@ export function procurementUI(ctx, reload) {
         o.comment ? el("p",{},o.comment) : "", files(o.id,"offer"))),
       !d.offers.length ? el("p",{class:"muted"},"Варианты ещё не добавлены") : "",
       el("h3",{},"Финансирование и договор"), el("p",{},d.funding_source || "Источник не указан"), files(null,"contract"),
+      d.files.some(f=>f.kind==="supply") ? el("section",{},el("h3",{},"Документы поставщика"),files(null,"supply")) : "",
       d.payment_plan.length ? el("section",{},el("h3",{},"Плановые оплаты"),...d.payment_plan.map(p=>el("p",{},
         `${p.status==="paid"?"Оплачено · ":"План · "}${p.pay_date.split("-").reverse().join(".")} — ${money(p.amount)} ₽${p.comment ? ` · ${p.comment}` : ""}`))) : "",
       d.offer_approved_at ? el("p",{},`Вариант утверждён CEO: ${d.offer_approved_by}, ${new Date(d.offer_approved_at).toLocaleString("ru-RU")}`) : "",
