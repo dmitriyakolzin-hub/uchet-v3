@@ -54,10 +54,14 @@ export function assetRequestsTab(box, ctx) {
   let currentRows=[], selectionCount, selectAll, bulkButton;
   let toolbarObserver;
   const canBulk=()=>can("manage_users") || ctx.org().role==="ceo";
+  const selectableRows=()=>currentRows.filter(r=>r.workflow_stage && (viewMode!=="kanban" || showClosed ||
+    !["received","trash","rejected"].includes(procurementColumn(r.workflow_stage)) ||
+    filter===`stage:${procurementColumn(r.workflow_stage)}`));
   function selectionChanged() {
+    const selectable=selectableRows(), visibleIds=new Set(selectable.map(r=>r.id));
+    for(const id of selectedIds)if(!visibleIds.has(id))selectedIds.delete(id);
     if(selectionCount) selectionCount.textContent=`Выбрано: ${selectedIds.size}`;
     if(bulkButton) bulkButton.disabled=!selectedIds.size;
-    const selectable=currentRows.filter(r=>r.workflow_stage);
     if(selectAll) {
       selectAll.checked=Boolean(selectable.length)&&selectable.every(r=>selectedIds.has(r.id));
       selectAll.indeterminate=selectedIds.size>0&&!selectAll.checked;
@@ -73,7 +77,7 @@ export function assetRequestsTab(box, ctx) {
       onchange:e=>{if(e.target.checked)selectedIds.add(r.id);else selectedIds.delete(r.id);selectionChanged();}}) : "";
   }
   function bulkStage() {
-    const chosen=currentRows.filter(r=>selectedIds.has(r.id));
+    const chosen=selectableRows().filter(r=>selectedIds.has(r.id));
     if(!chosen.length)return;
     const isAdmin=can("manage_users");
     const allowed=isAdmin ? PROCUREMENT_STAGES.filter(([k])=>k!=="received") : PROCUREMENT_STAGES.filter(([k])=>
@@ -185,7 +189,7 @@ export function assetRequestsTab(box, ctx) {
     if(canBulk()) {
       selectionCount=el("span",{});
       selectAll=el("input",{type:"checkbox","aria-label":"Выбрать все показанные заявки",onchange:e=>{
-        selectedIds.clear();if(e.target.checked)currentRows.filter(r=>r.workflow_stage).forEach(r=>selectedIds.add(r.id));selectionChanged();}});
+        selectedIds.clear();if(e.target.checked)selectableRows().forEach(r=>selectedIds.add(r.id));selectionChanged();}});
       bulkButton=el("button",{type:"button",disabled:!selectedIds.size,onclick:bulkStage},"Изменить этап выбранных…");
       toolbar.append(el("div",{class:"asset-bulk-toolbar"},el("label",{class:"check"},selectAll," Выбрать все показанные"),
         selectionCount,bulkButton,el("button",{type:"button",class:"secondary",onclick:()=>{selectedIds.clear();selectionChanged();}},"Снять выделение")));
