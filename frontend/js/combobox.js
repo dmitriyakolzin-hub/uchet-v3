@@ -18,10 +18,12 @@ export function comboSelect(select, { placeholder = "начните вводит
   const node = el("span", { class: "combo" }, input, list, select);
   let shown = []; // [option]
   let active = 0;
+  let query = ""; // подпись выбранной записи не ограничивает список при открытии
 
   const options = () => [...select.options];
   const labelOf = () => (select.value ? select.selectedOptions[0]?.textContent ?? "" : "");
   const sync = () => {
+    query = "";
     input.value = labelOf();
     input.disabled = select.disabled;
     input.title = input.value;
@@ -30,10 +32,10 @@ export function comboSelect(select, { placeholder = "начните вводит
   };
 
   function render() {
-    const words = norm(input.value).split(/\s+/).filter(Boolean);
+    const words = norm(query).split(/\s+/).filter(Boolean);
     const all = options();
     shown = all.filter((o) => !words.length || words.every((w) => norm(o.textContent).includes(w)));
-    active = Math.max(0, Math.min(active, shown.length - 1));
+    active = Math.max(0, Math.min(active, Math.min(shown.length, LIMIT) - 1));
     list.replaceChildren(
       ...shown.slice(0, LIMIT).map((o, i) => el("div", {
         class: `combo-item${i === active ? " active" : ""}${o.value === "" ? " muted" : ""}`, role: "option",
@@ -65,11 +67,20 @@ export function comboSelect(select, { placeholder = "начните вводит
 
   input.addEventListener("focus", () => {
     delete select.dataset.searchQuery;
+    query = "";
     input.select();
     active = Math.max(0, options().findIndex((o) => o.value === select.value));
     open();
   });
+  input.addEventListener("click", () => {
+    if (list.hidden) {
+      query = "";
+      active = Math.max(0, options().findIndex((o) => o.value === select.value));
+      open();
+    }
+  });
   input.addEventListener("input", () => {
+    query = input.value;
     select.dataset.searchQuery = input.value;
     active = 0;
     open();
