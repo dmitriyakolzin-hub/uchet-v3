@@ -100,13 +100,24 @@ def months_ahead(today: dt.date) -> list[dt.date]:
     return [_shift(start, i) for i in range(HORIZON_MONTHS)]
 
 
-def ensure(db: Session, organization_id: int, today: dt.date | None = None) -> int:
+def editable_payment(req: PaymentRequest) -> bool:
+    return (req.status in ("draft", "pending", "revision", "rejected") and not req.adjusted
+            and req.sent_at is None and req.operation_id is None and req.paid_on is None
+            and not req.confirmed_by_statement)
+
+
+def ensure(db: Session, organization_id: int, today: dt.date | None = None, *,
+           lease: ContractPayment | None = None) -> int:
     """Заявки периодических платежей на текущий и два следующих месяца; возвращает число новых и изменённых.
+    При правке лизинга пересчитываем только его график, включая ранее созданные месяцы за пределами горизонта.
     Автор заявки и записей истории — тот, кто завёл условия платежа."""
     today = today or dt.date.today()
     months = months_ahead(today)
     terms_by_group: dict[tuple, list[ContractPayment]] = {}
-    for t in db.scalars(select(ContractPayment).where(ContractPayment.organization_id == organization_id)):
+    query = select(ContractPayment).where(ContractPayment.organization_id == organization_id)
+    if lease is not None:
+        query = query.where(ContractPayment.id == lease.id)
+    for t in db.scalars(query):
         terms_by_group.setdefault(group_key(t), []).append(t)
     if not terms_by_group:
         return 0
@@ -114,11 +125,17 @@ def ensure(db: Session, organization_id: int, today: dt.date | None = None) -> i
     contracts = {c.id: c for c in db.scalars(select(Contract).where(
         Contract.id.in_({k[1] for k in terms_by_group if k[0] == "c"})))}
     existing: dict[tuple, PaymentRequest] = {}
-    for req in db.scalars(select(PaymentRequest).where(PaymentRequest.organization_id == organization_id,
-                                                       PaymentRequest.source == "periodic",
-                                                       PaymentRequest.period.in_(months))):
+    payments = select(PaymentRequest).where(PaymentRequest.organization_id == organization_id,
+                                             PaymentRequest.source == "periodic")
+    if lease is not None:
+        payments = payments.where(PaymentRequest.periodic_id == lease.id, PaymentRequest.period.is_not(None))
+    else:
+        payments = payments.where(PaymentRequest.period.in_(months))
+    for req in db.scalars(payments):
         key = group_of.get(req.periodic_id) or ("c", req.contract_id)
         existing[(key, req.period)] = req
+    if lease is not None:
+        months = sorted(set(months) | {period for _, period in existing})
     changed = 0
     for key, terms in terms_by_group.items():
         contract = contracts.get(key[1]) if key[0] == "c" else None
@@ -128,7 +145,7 @@ def ensure(db: Session, organization_id: int, today: dt.date | None = None) -> i
             current = active_terms(terms, month)
             req = existing.get((key, month))
             # поправленную вручную в календаре (дата, сумма) — не трогаем
-            editable = req is not None and req.status in ("draft", "pending", "revision", "rejected") and not req.adjusted
+            editable = req is not None and editable_payment(req)
             if current is None:
                 if editable and req.status != "rejected":
                     db.delete(req)  # условия закончились — неутверждённая заявка не нужна

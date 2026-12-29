@@ -15,7 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.money import round_money
-from app.models import BankAccount, Contract, ContractPayment, PaymentRequest, User
+from app.models import BankAccount, Contract, ContractPayment, PaymentRequest, PaymentRequestFile, User
 from app.models.asset import AssetItem, AssetReceipt, AssetRequest
 from app.services import periodic
 from app.services.articles import is_group, system_article
@@ -62,7 +62,7 @@ def set_lease(db: Session, req: AssetRequest, user: User, *, contract_id: int, p
     """Заполнить лизинг по заявке; возвращает текст для истории."""
     if not pending(req):
         raise LeasingError("Лизинг заполняется после решения финансового директора «лизинг», один раз")
-    contract = db.get(Contract, contract_id)
+    contract = db.get(Contract, contract_id, with_for_update=True)
     if contract is None or contract.organization_id != req.organization_id:
         raise LeasingError("Договор не найден в этой организации")
     if contract.kind != "leasing":
@@ -118,6 +118,94 @@ def set_lease(db: Session, req: AssetRequest, user: User, *, contract_id: int, p
     db.flush()
     periodic.ensure(db, req.organization_id)
     return f"договор лизинга № {contract.number}: {text}"
+
+
+def _members(req: AssetRequest):
+    return select(AssetRequest).where(AssetRequest.organization_id == req.organization_id,
+                                      AssetRequest.periodic_id == req.periodic_id)
+
+
+def lease_request_count(db: Session, req: AssetRequest) -> int:
+    if req.periodic_id is None:
+        return 0
+    return db.scalar(_members(req).with_only_columns(func.count(AssetRequest.id)))
+
+
+def revise_lease(db: Session, req: AssetRequest, user: User, *, lease_payment: Decimal,
+                 lease_months: int, pay_date: dt.date, confirmed_lease_count: int = 0) -> None:
+    """Исправить существующий график на месте. Срок и первая дата общие, доля платежа индивидуальна."""
+    from app.services import asset_requests as assets, asset_route
+
+    if req.purchase_kind != "leasing" or req.periodic_id is None or not req.contract_id or not req.lease_payment:
+        raise LeasingError("Сначала оформите договор и график лизинга")
+    if not lease_payment or lease_payment <= 0 or not lease_months or not 1 <= lease_months <= MAX_MONTHS or not pay_date:
+        raise LeasingError(f"Укажите платёж, срок от 1 до {MAX_MONTHS} месяцев и дату первого платежа")
+    dates_changed = (lease_months, pay_date) != (req.lease_months, req.pay_date)
+    if not dates_changed and lease_payment == req.lease_payment:
+        return
+    contract = db.get(Contract, req.contract_id, with_for_update=True)
+    if (not contract or contract.organization_id != req.organization_id or contract.kind != "leasing"
+            or not contract.is_active):
+        raise LeasingError("Проверьте действующий договор лизинга")
+    terms = db.get(ContractPayment, req.periodic_id, with_for_update=True)
+    if (not terms or terms.organization_id != req.organization_id or terms.contract_id != contract.id
+            or terms.frequency != "month" or terms.debt_schedule_id is not None
+            or db.scalar(select(ContractPayment.id).where(ContractPayment.contract_id == contract.id,
+                                                           ContractPayment.id != terms.id).limit(1))):
+        raise LeasingError("Проверьте график договора. Для изменения нужен единый ежемесячный график лизинга")
+    # Начальная заявка заблокирована обработчиком. Вторая параллельная правка могла занять соседнюю.
+    members = list(db.scalars(_members(req).order_by(AssetRequest.id).with_for_update(skip_locked=True)))
+    if len(members) != lease_request_count(db, req):
+        raise LeasingError("График сейчас редактируется. Обновите заявку и повторите изменение")
+    if dates_changed and len(members) > 1 and confirmed_lease_count != len(members):
+        raise LeasingError(f"Подтвердите изменение общего графика для всех заявок договора ({len(members)})")
+    if any(r.contract_id != contract.id or r.purchase_kind != "leasing" or not r.lease_payment for r in members):
+        raise LeasingError("Проверьте привязку заявок к договору лизинга")
+    try:
+        end = periodic._month_end(periodic._shift(pay_date, lease_months - 1))
+    except (ValueError, OverflowError):
+        raise LeasingError("Проверьте дату окончания лизинга") from None
+    amount = terms.amount - req.lease_payment + lease_payment
+    if not ZERO < amount < Decimal("1e16"):
+        raise LeasingError("Проверьте сумму ежемесячного платежа договора")
+    payments = list(db.scalars(select(PaymentRequest).where(PaymentRequest.periodic_id == terms.id)
+                               .order_by(PaymentRequest.period).with_for_update().execution_options(populate_existing=True)))
+    for payment in payments:
+        if payment.source != "periodic" or not payment.period or payment.organization_id != req.organization_id:
+            raise LeasingError(f"Проверьте привязку платежа № {payment.number} к графику")
+        if pay_date.replace(day=1) <= payment.period <= end:
+            continue
+        if (not periodic.editable_payment(payment)
+                or db.scalar(select(PaymentRequestFile.id).where(PaymentRequestFile.request_id == payment.id).limit(1))
+                or db.scalar(select(PaymentRequest.id).where(PaymentRequest.linked_id == payment.id).limit(1))):
+            raise LeasingError(f"Платёж № {payment.number} за {payment.period:%m.%Y} нельзя исключить. "
+                               "Выберите срок и первую дату, включающие этот месяц")
+    if amount * lease_months < sum((p.amount for p in payments if p.status == "paid"), ZERO):
+        raise LeasingError("Новая сумма договора меньше уже оплаченной")
+
+    terms.amount = amount
+    if dates_changed:
+        terms.valid_from, terms.valid_to, terms.day = pay_date, end, pay_date.day
+    changed = members if dates_changed else [req]
+    for member in changed:
+        old_date = member.pay_date.strftime("%d.%m.%Y") if member.pay_date else "—"
+        before = f"{member.lease_months} мес. с {old_date}, {_money(member.lease_payment)} ₽/мес."
+        if member.id == req.id:
+            member.lease_payment = lease_payment
+        member.lease_months, member.pay_date = lease_months, pay_date
+        price = upgraded_price(member)
+        if price >= Decimal("1e16"):
+            raise LeasingError(f"Слишком большая цена с удорожанием в заявке № {member.number}")
+        for item in request_items(db, member):
+            item.upgraded_price = price
+        assets.event(db, member, user, "lease_edited",
+                     f"Договор № {contract.number}, заявка № {req.number}. {before} → "
+                     f"{lease_months} мес. с {pay_date:%d.%m.%Y}, {_money(member.lease_payment)} ₽/мес.")
+    db.flush()
+    for member in changed:
+        if member.needed_on:
+            asset_route.recompute(db, member)
+    periodic.ensure(db, req.organization_id, lease=terms)
 
 
 def unset_lease(db: Session, req: AssetRequest) -> None:

@@ -537,7 +537,7 @@ def _save(db: Session, req: AssetRequest, scope: Scope) -> RequestOut:
 def _run(db: Session, action):
     try:
         return action()
-    except (AssetRequestError, route.RouteError, workflow.WorkflowError) as exc:
+    except (AssetRequestError, route.RouteError, workflow.WorkflowError, leasing.LeasingError) as exc:
         db.rollback()
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     except PermissionError as exc:
@@ -726,9 +726,9 @@ def update_request(request_id: int, body: RequestIn, user: CurrentUser, db: DbSe
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Править заявку может её автор или финансовый директор")
     _status(req, *service.EDITABLE)
     data = _place(db, scope, req.organization_id, body.model_dump())
-    if service.linked_payments(db, req) and any(data[k] != getattr(req,k) for k in
+    if (req.periodic_id is not None or service.linked_payments(db, req)) and any(data[k] != getattr(req,k) for k in
             ("quantity", "legal_entity_id", "project_id", "cost_kind")):
-        raise HTTPException(422, detail="По заявке есть платежи: количество, юрлицо и проект изменять нельзя")
+        raise HTTPException(422, detail="У заявки есть график или платежи. Количество, юрлицо и проект изменять нельзя")
     for key, value in data.items():
         setattr(req, key, value)
     req.status = "draft"

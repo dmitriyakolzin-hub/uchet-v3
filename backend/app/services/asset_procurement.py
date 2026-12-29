@@ -184,12 +184,20 @@ def finance(db, req, scope, data):
     lease = data["purchase_kind"] == "leasing"
     if lease and not data.get("counterparty_id"):
         raise WorkflowError("Укажите лизингодателя")
-    existing = assets.linked_payments(db, req)
-    if existing:
-        protected = ("price", "counterparty_id", "legal_entity_id", "contract_id", "purchase_kind", "pay_date",
-                     "bank_account_id", "article_id", "lease_payment", "lease_months", "project_id")
+    confirmed = data.pop("confirmed_lease_count", 0)
+    if req.periodic_id is not None or assets.linked_payments(db, req):
+        protected = ("price", "counterparty_id", "legal_entity_id", "contract_id", "purchase_kind",
+                     "bank_account_id", "article_id", "project_id")
+        if req.periodic_id is None:
+            protected += ("pay_date", "lease_payment", "lease_months")
         if any(data.get(k) != getattr(req, k) for k in protected):
+            if req.periodic_id is not None:
+                raise WorkflowError("У лизинга с графиком нельзя заменить стороны, вид закупки, цену, счёт, статью или проект")
             raise WorkflowError("По прежнему решению уже есть платежи: условия закупки менять нельзя")
+    if req.periodic_id is not None:
+        leasing.revise_lease(db, req, scope.user, lease_payment=data["lease_payment"],
+                             lease_months=data["lease_months"], pay_date=data["pay_date"],
+                             confirmed_lease_count=confirmed)
     for key, value in data.items():
         setattr(req, key, value)
     if req.project_id is not None and req.cost_kind != "invest":
@@ -210,8 +218,8 @@ def finance(db, req, scope, data):
 
 def legal_contract(db, req, scope, contract_id):
     need(scope, req, "legal", "legal_review")
-    if assets.linked_payments(db, req) and contract_id != req.contract_id:
-        raise WorkflowError("По прежнему договору уже есть платежи: менять договор нельзя")
+    if contract_id != req.contract_id and (req.periodic_id is not None or assets.linked_payments(db, req)):
+        raise WorkflowError("По прежнему договору уже есть график или платежи. Менять договор нельзя")
     previous = req.contract_id
     with db.no_autoflush:
         req.contract_id = contract_id
@@ -228,7 +236,7 @@ def legal_approve(db, req, scope, comment):
         raise WorkflowError("Выберите договор; источник финансирования указывает CFO")
     if req.purchase_kind == "leasing" and not (req.lease_payment and req.lease_months and req.pay_date):
         raise WorkflowError("CFO должен указать платёж, срок и дату первого платежа лизинга. Сохраните договор и верните заявку CFO")
-    if not assets.linked_payments(db, req):
+    if req.periodic_id is None and not assets.linked_payments(db, req):
         finance_actor = db.get(User, req.financing_by)
         if finance_actor is None:
             raise WorkflowError("Не найдено решение CFO об источнике финансирования")
