@@ -19,7 +19,8 @@ const OPEN = ["pending", "approved", "ordered", "shipped", "delivered"];
 const EDITABLE = ["draft", "revision", "rejected"];
 const ACTIONS = { created: "создал(а)", edited: "изменил(а)", submitted: "подал(а) на согласование", recalled: "отозвал(а)",
   step_approved: "согласовал(а)", revised: "вернул(а) на доработку", budget: "поставил(а) отметку о бюджете",
-  lease: "заполнил(а) лизинг", lease_removed: "снял(а) сведения о лизинге", cost: "указал(а) вид затрат",
+  lease: "заполнил(а) лизинг", lease_edited: "изменил(а) условия лизинга",
+  lease_removed: "снял(а) сведения о лизинге", cost: "указал(а) вид затрат",
   approved: "принял(а) решение", rejected: "отклонил(а)", unapproved: "вернул(а) на решение", cancelled: "отменил(а)",
   status: "сменил(а) статус вручную:",
   workflow: "изменил(а) этап", buyer_assigned: "назначил(а) ответственного за закупку",

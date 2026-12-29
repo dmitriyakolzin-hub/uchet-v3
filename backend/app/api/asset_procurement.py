@@ -10,13 +10,13 @@ from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.api.asset_requests import DecisionIn, FILE_TYPES, MAX_FILE_BYTES, Scope, _request, _run, _save, _out
+from app.api.asset_requests import DecisionIn, FILE_TYPES, MAX_FILE_BYTES, Money, Scope, _request, _run, _save, _out
 from app.api.deps import CurrentUser, DbSession
 from app.models import AssetRequest, Contract, Counterparty, Currency, PaymentRequest, User
 from app.schemas.reference import ContractOut, CounterpartyCreate, CounterpartyOut
 from app.models.asset import AssetRequestDocument, AssetRequestOffer, AssetRequestPaymentPlan
 from app.services import asset_procurement as flow, asset_requests as assets, asset_payment_plan
-from app.services import asset_bank_allocation
+from app.services import asset_bank_allocation, leasing
 
 router = APIRouter(prefix="/api", tags=["Имущество"])
 Text = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
@@ -53,12 +53,21 @@ class PlanIn(BaseModel):
     comment: Reason = ""
 
 
+class LeaseChangeIn(BaseModel):
+    lease_payment: Money
+    lease_months: Annotated[int, Field(ge=1, le=leasing.MAX_MONTHS)]
+    pay_date: dt.date
+    confirmed_lease_count: int = 0
+
+
 class PlanningIn(BaseModel):
     expected_on: dt.date | None = None
     payment_plan: Annotated[list[PlanIn], Field(max_length=120)] | None = None
+    lease: LeaseChangeIn | None = None
 
 
 class FinanceIn(DecisionIn):
+    confirmed_lease_count: int = 0
     funding_source: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
     payment_plan: Annotated[list[PlanIn], Field(max_length=120)] | None = None
     project_id: int | None = None
@@ -164,6 +173,7 @@ def detail(request_id: int, user: CurrentUser, db: DbSession):
         u = db.get(User, user_id) if user_id else None
         return (u.full_name or u.login) if u else ""
     return {"stage": req.workflow_stage, "stages": flow.STAGES, "resume_stage": req.resume_stage,
+        "lease_request_count": leasing.lease_request_count(db, req),
         "payment_plan": asset_payment_plan.view(db,req),
         "permissions": flow.permissions(scope, req), "funding_source": req.funding_source,
         "legal_by": person(req.legal_approved_by), "legal_at": req.legal_approved_at,
@@ -235,7 +245,12 @@ def planning(request_id: int, body: PlanningIn, user: CurrentUser, db: DbSession
     if req.workflow_stage in ("trash", "rejected"):
         raise HTTPException(422, detail="Сначала верните заявку в работу")
     def save():
-        req.expected_on = body.expected_on
+        if "expected_on" in body.model_fields_set:
+            req.expected_on = body.expected_on
+        if body.lease is not None:
+            if body.payment_plan is not None:
+                raise flow.WorkflowError("У лизинга единый график договора")
+            leasing.revise_lease(db, req, user, **body.lease.model_dump())
         if body.payment_plan is not None:
             if req.price is None:
                 raise flow.WorkflowError("Сначала утвердите стоимость и финансирование")
@@ -304,8 +319,8 @@ def new_contract(request_id: int, body: NewContractIn, user: CurrentUser, db: Db
         raise HTTPException(422, detail="CFO должен указать контрагента и юрлицо покупателя")
     if db.get(Currency, body.currency_id) is None:
         raise HTTPException(422, detail="Валюта не найдена")
-    if assets.linked_payments(db, req):
-        raise HTTPException(422, detail="По заявке уже есть платежи: новый договор привязать нельзя")
+    if req.periodic_id is not None or assets.linked_payments(db, req):
+        raise HTTPException(422, detail="У заявки уже есть график или платежи. Привязать новый договор нельзя")
     # Юрист создаёт договор только для финансового решения этой заявки.
     contract = Contract(organization_id=req.organization_id, counterparty_id=req.counterparty_id,
         legal_entity_id=req.legal_entity_id, kind="leasing" if req.purchase_kind == "leasing" else "supplier",
