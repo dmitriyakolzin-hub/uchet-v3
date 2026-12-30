@@ -8,6 +8,7 @@ import { el, instruction, toast } from "../ui.js";
 import { assetForm as openForm } from "../assetforms.js";
 import { projectFields, projectValue, wireProjectFields } from "../investprojects.js";
 import { loadReferences } from "./journal.js";
+import { groupContract, contractStage } from "./assetbulkcontract.js";
 import { procurementUI, PROCUREMENT_COLUMNS, PROCUREMENT_STAGES, columnStages, procurementColumn } from "./assetprocurement.js";
 
 // «to_act» — ждут моего решения, «over» — сверх бюджета (рассматриваются отдельно)
@@ -52,19 +53,32 @@ export function assetRequestsTab(box, ctx) {
   const listBox = el("div");
   const procurement = procurementUI(ctx, load);
   const selectedIds=new Set();
-  let currentRows=[], selectionCount, selectAll, bulkButton;
+  let currentRows=[], selectionCount, selectAll, bulkButton, bulkBar, groupButton, groupHint;
   let toolbarObserver;
-  const canBulk=()=>can("manage_users") || ctx.org().role==="ceo";
-  const selectableRows=()=>currentRows.filter(r=>r.workflow_stage && (viewMode!=="kanban" || showClosed ||
+  let legalStaff=false;
+  const canStage=()=>can("manage_users") || ctx.org().role==="ceo";
+  const canGroup=()=>can("supervise") || can("manage_users") || legalStaff;
+  const canBulk=()=>canStage() || canGroup();
+  const selectable=r=>r.workflow_stage && (canStage() || (canGroup() && contractStage(r)));
+  const selectableRows=()=>currentRows.filter(r=>selectable(r) && (viewMode!=="kanban" || showClosed ||
     !["received","trash","rejected"].includes(procurementColumn(r.workflow_stage)) ||
     filter===`stage:${procurementColumn(r.workflow_stage)}`));
   function selectionChanged() {
     const selectable=selectableRows(), visibleIds=new Set(selectable.map(r=>r.id));
     for(const id of selectedIds)if(!visibleIds.has(id))selectedIds.delete(id);
     if(selectionCount) selectionCount.textContent=`Выбрано: ${selectedIds.size}`;
-    if(bulkButton) bulkButton.disabled=!selectedIds.size;
+    bulkBar.hidden=!canBulk();
+    bulkButton.hidden=!canStage();
+    bulkButton.disabled=!selectedIds.size || selectedIds.size>200;
+    groupButton.hidden=!canGroup();
+    const invalid=selectable.filter(r=>selectedIds.has(r.id) && !contractStage(r));
+    groupButton.disabled=selectedIds.size<2 || selectedIds.size>200 || invalid.length>0;
+    groupHint.hidden=!canGroup() || !groupButton.disabled;
+    groupHint.textContent=invalid.length ? "Для договора снимите выделение с других этапов · № "+invalid.slice(0,4).map(r=>r.number).join(", ")+(invalid.length>4?" и ещё "+(invalid.length-4):"")
+      : "Для договора выберите от 2 до 200 заявок на финансировании или согласовании.";
     if(selectAll) {
       selectAll.checked=Boolean(selectable.length)&&selectable.every(r=>selectedIds.has(r.id));
+      selectAll.disabled=!selectable.length;
       selectAll.indeterminate=selectedIds.size>0&&!selectAll.checked;
     }
     for(const input of box.querySelectorAll("[data-request-select]")) {
@@ -73,9 +87,23 @@ export function assetRequestsTab(box, ctx) {
     }
   }
   function selectionBox(r) {
-    return canBulk() && r.workflow_stage ? el("input",{type:"checkbox",checked:selectedIds.has(r.id),
+    return selectable(r) ? el("input",{type:"checkbox",checked:selectedIds.has(r.id),
       "data-request-select":r.id,"aria-label":`Выбрать заявку № ${r.number}`,onclick:e=>e.stopPropagation(),
       onchange:e=>{if(e.target.checked)selectedIds.add(r.id);else selectedIds.delete(r.id);selectionChanged();}}) : "";
+  }
+  async function bulkContract() {
+    const chosen=selectableRows().filter(r=>selectedIds.has(r.id));
+    if(!canGroup() || chosen.length<2 || chosen.length>200 || !chosen.every(contractStage)) return;
+    groupButton.disabled=true;
+    try {
+      await groupContract(ctx.org(),chosen,async contract=>{
+        selectedIds.clear();
+        const counterparty=ctx.ref().counterparties?.find(p=>p.id===contract.counterparty_id);
+        knownOptions.contract_id.set(String(contract.id),["№ "+contract.number,contract.name,counterparty?.name].filter(Boolean).join(" · "));
+        await load();
+      });
+    } catch (err) { toast(err.message,"error"); }
+    finally { selectionChanged(); }
   }
   function bulkStage() {
     const chosen=selectableRows().filter(r=>selectedIds.has(r.id));
@@ -148,6 +176,7 @@ export function assetRequestsTab(box, ctx) {
         + "В ожидании сохраняется этап возврата. Ответственный за закупку и МОЛ — отдельные поля. "
         + "Администратор может вернуть заявку на предыдущий этап с причиной; если есть приёмки, сначала нужно отменить их. "
         + "Администратор и CEO могут выделить несколько заявок и сменить этап общей кнопкой; проверяются права и готовность каждой заявки. "
+        + "На финансировании и согласовании CFO, администратор и юристы могут выделить несколько заявок и нажать «Собрать в один договор». "
         + "При приёмке обязательны номер, дата и файл документа поставщика. На каждую фактически принятую партию создаётся одна карточка имущества с количеством партии; остаток принимается отдельно. "
         + "Фильтры проекта, подпроекта, ответственного / МОЛ и договора работают вместе. Шапка и заголовки остаются видны при прокрутке списка. "
         + "PDF, Word, Excel и изображения прикрепляются к вариантам и договору, до 10 МБ на файл. "
@@ -187,14 +216,16 @@ export function assetRequestsTab(box, ctx) {
     toolbarObserver?.disconnect();
     toolbarObserver=new ResizeObserver(()=>box.style.setProperty("--asset-toolbar-height",`${toolbar.offsetHeight}px`));
     toolbarObserver.observe(toolbar);
-    if(canBulk()) {
-      selectionCount=el("span",{});
-      selectAll=el("input",{type:"checkbox","aria-label":"Выбрать все показанные заявки",onchange:e=>{
-        selectedIds.clear();if(e.target.checked)selectableRows().forEach(r=>selectedIds.add(r.id));selectionChanged();}});
-      bulkButton=el("button",{type:"button",disabled:!selectedIds.size,onclick:bulkStage},"Изменить этап выбранных…");
-      toolbar.append(el("div",{class:"asset-bulk-toolbar"},el("label",{class:"check"},selectAll," Выбрать все показанные"),
-        selectionCount,bulkButton,el("button",{type:"button",class:"secondary",onclick:()=>{selectedIds.clear();selectionChanged();}},"Снять выделение")));
-    }
+    selectionCount=el("span",{});
+    selectAll=el("input",{type:"checkbox","aria-label":"Выбрать все доступные заявки",onchange:e=>{
+      selectedIds.clear();if(e.target.checked)selectableRows().forEach(r=>selectedIds.add(r.id));selectionChanged();}});
+    bulkButton=el("button",{type:"button",onclick:bulkStage},"Изменить этап выбранных…");
+    groupButton=el("button",{type:"button",onclick:bulkContract},"Собрать в один договор");
+    groupHint=el("span",{class:"muted small"});
+    bulkBar=el("div",{class:"asset-bulk-toolbar"},el("label",{class:"check"},selectAll," Выбрать все доступные"),
+      selectionCount,bulkButton,groupButton,el("button",{type:"button",class:"secondary",onclick:()=>{
+        selectedIds.clear();selectionChanged();}},"Снять выделение"),groupHint);
+    toolbar.append(bulkBar);
     refreshFilterOptions();
     selectionChanged();
   }
@@ -269,11 +300,14 @@ export function assetRequestsTab(box, ctx) {
       rows = await api.get(`/api/organizations/${orgId}/asset-requests?${p}`);
     } catch (err) {
       if (version !== loadVersion || orgId !== ctx.org().id) return;
+      currentRows=[];
+      selectionChanged();
       listBox.replaceChildren(el("p", { class: "error" }, err.message));
       return;
     }
     if (version !== loadVersion || orgId !== ctx.org().id) return;
     currentRows=rows;
+    legalStaff=rows.some(r=>r.workflow_permissions?.legal);
     for(const id of selectedIds) if(!rows.some(r=>r.id===id))selectedIds.delete(id);
     selectionChanged();
     refreshFilterOptions(rows);
@@ -293,7 +327,7 @@ export function assetRequestsTab(box, ctx) {
           el("td", {}, `${r.name} × ${r.quantity}`, r.model_name && r.model_name !== r.name ? el("div", { class: "muted small" }, r.model_name) : ""),
           el("td", {}, r.cfo_name, r.executor_name ? el("div", { class: "muted small" }, `закупает: ${r.executor_name}`) : ""),
           el("td", {}, r.needed_on ? ruDate(r.needed_on) : ""),
-          el("td", {}, r.counterparty_name),
+          el("td", {}, r.counterparty_name, r.contract_name ? el("div",{class:"muted small"},"Договор "+r.contract_name) : ""),
           el("td", {}, r.purchase_kind_title, r.lease_total_share!=null
             ? el("div",{class:"muted small"},"Доля по договору · "+money(r.lease_total_share)+" ₽")
             : r.purchase_kind === "leasing" && r.lease_payment ? el("div", { class: "muted small" }, `${money(r.lease_payment)} × ${r.lease_months ?? "?"} мес.${r.lease_pending ? " (ориентир)" : ""}`) : ""),
@@ -362,6 +396,7 @@ export function assetRequestsTab(box, ctx) {
           el("p",{},r.cfo_name), r.executor_name ? el("p",{class:"muted small"},`ЦФУ: ${r.executor_name}`) : "",
           el("p",{class:"small"},`Закупка: ${r.procurement_employee_name || "ответственный не назначен"}`),
           r.counterparty_name ? el("p",{class:"small"},r.counterparty_name) : "",
+          r.contract_name ? el("p",{class:"small"},"Договор "+r.contract_name) : "",
           el("strong",{},r.total ? `${money(r.total)} ₽` : r.amount ? `≈ ${money(r.amount)} ₽` : "Стоимость уточняется"),
           r.needed_on ? el("p",{class:"small"},`Нужно: ${ruDate(r.needed_on)}`) : "",
           r.expected_on ? el("p",{class:"small"},`Срок поставки: ${ruDate(r.expected_on)}`) : "",
@@ -932,7 +967,7 @@ export function assetRequestsTab(box, ctx) {
       clearTimeout(searchTimer);
       organizationId = ctx.org().id;
       filter = ""; mine = false;
-      selectedIds.clear();currentRows=[];
+      selectedIds.clear();currentRows=[];legalStaff=false;
       for (const key of Object.keys(filters)) filters[key] = "";
       for (const items of Object.values(knownOptions)) items.clear();
     }

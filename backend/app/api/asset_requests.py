@@ -186,6 +186,7 @@ class RequestOut(BaseModel):
     procurement_employee_name: str = ""
     workflow_permissions: dict[str, bool] = {}
     selected_offer_id: int | None = None
+    selected_supplier_id: int | None = None
     funding_source: str = ""
     payment_plan: list[dict] = []
     id: int
@@ -338,7 +339,7 @@ class Scope:
 
     def role_visible(self, req: AssetRequest) -> bool:
         if req.workflow_stage and (req.procurement_employee_id in self.own or
-            (self.workflow_legal and (req.workflow_stage == "legal_review" or req.legal_approved_at is not None))):
+            (self.workflow_legal and (req.workflow_stage in workflow.CONTRACT_STAGES or req.legal_approved_at is not None))):
             return True
         if req.created_by == self.user.id:
             return True
@@ -426,7 +427,8 @@ def _out(db: Session, requests: list[AssetRequest], scope: Scope) -> list[Reques
     categories = _names(db, AssetCategory, ids("category_id"), lambda c: c.name)
     entities = _names(db, LegalEntity, ids("legal_entity_id"), lambda e: e.short_name)
     counterparties = _names(db, Counterparty, ids("counterparty_id"), lambda c: c.name)
-    contracts = _names(db, Contract, ids("contract_id"), lambda c: c.name or f"№ {c.number}")
+    contracts = _names(db, Contract, ids("contract_id"), lambda c: f"№ {c.number}" + (f" · {c.name}" if c.name else ""))
+    suppliers = workflow.selected_suppliers(db, requests)
     employees = _names(db, Employee, ids("employee_id") + ids("procurement_employee_id"), lambda e: e.full_name)
     executors = _names(db, Executor, ids("executor_id"), lambda e: e.name)
     from app.services.investment_projects import RESERVING_STATUSES, project_name, reserved
@@ -478,6 +480,7 @@ def _out(db: Session, requests: list[AssetRequest], scope: Scope) -> list[Reques
             procurement_employee_name=employees.get(r.procurement_employee_id, ""),
             workflow_permissions=workflow.permissions(scope, r) if r.workflow_stage else {},
             selected_offer_id=r.selected_offer_id, funding_source=r.funding_source,
+            selected_supplier_id=suppliers.get(r.id),
             needed_on=r.needed_on, executor_id=r.executor_id, executor_name=executors.get(r.executor_id, ""),
             amount=need, cost_kind=r.cost_kind, cost_kind_title=route.COST_KINDS.get(r.cost_kind or "", ""),
             project_id=r.project_id, project_name=projects.get(r.project_id, ""),

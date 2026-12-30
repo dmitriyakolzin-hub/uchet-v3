@@ -359,6 +359,38 @@ git log -1 --oneline
 
 ---
 
+### 2.9. Сбор заявок на имущество в один договор
+
+После слияния в main выполните блок целиком. Схема остаётся на версии 0089.
+
+```bash
+bash -c '
+set -euo pipefail
+cd /opt/uchet-v3
+git log -1 --oneline
+BACKUP_LABEL=before-asset-bulk-contract ./deploy/backup.sh </dev/null
+git checkout main
+git pull --ff-only origin main
+test -f frontend/js/pages/assetbulkcontract.js
+docker compose build app
+docker compose run --rm --no-deps -T app alembic upgrade head </dev/null
+docker compose up -d --no-build
+curl -fsS --retry 20 --retry-all-errors --retry-delay 3 --max-time 10 http://127.0.0.1:8001/api/health
+echo
+curl -fsS http://127.0.0.1:8001/js/pages/assetbulkcontract.js | grep -F bulk-contract >/dev/null
+docker compose exec -T app alembic current </dev/null
+git log -1 --oneline
+'
+```
+
+Ожидаются `{"status":"ok","db":"ok"}` и `0089 (head)`. Обновите страницу через Ctrl+F5.
+В «Имущество → Заявки на имущество» под CFO, администратором или юристом ЦФУ 2.5 отметьте две
+заявки из колонки «Финансирование и согласование договора». Нажмите «Собрать в один договор».
+Проверьте выбор существующего договора, создание нового и переключатель «Поставка / Лизинг».
+Для проверки без изменения данных нажмите «Отмена». Этапы, договоры и платежи должны остаться прежними.
+
+---
+
 ## 3. Откат на предыдущую версию
 
 Если после обновления что-то сломалось. Откат возвращает код **и** базу на момент перед
