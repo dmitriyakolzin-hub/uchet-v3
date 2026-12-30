@@ -14,7 +14,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import BankAccount, Cfo, ContractPayment, DebtSchedule, Executor, PaymentRequest, User
+from app.models import BankAccount, Cfo, Contract, ContractPayment, DebtSchedule, Executor, PaymentRequest, User
 from app.services import periodic
 
 ZERO = Decimal("0")
@@ -101,6 +101,8 @@ def to_calendar(db: Session, s: DebtSchedule, first_date: dt.date, day: int, amo
     """Создать (или заменить) периодические платежи графика. Возвращает новые условия."""
     if not s.is_active:
         raise DebtCalendarError("График в архиве — перенести в календарь нельзя")
+    if s.contract_id and db.get(Contract, s.contract_id, with_for_update=True).lease_monthly is not None:
+        raise DebtCalendarError("Платежи этого договора уже формируются в разделе «Имущество → Лизинг»")
     if not 1 <= day <= 31:
         raise DebtCalendarError("Число списания — от 1 до 31")
     org = s.organization_id

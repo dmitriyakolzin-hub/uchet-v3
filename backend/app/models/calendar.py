@@ -39,6 +39,9 @@ class PaymentRequest(Base):
         CheckConstraint("source IN ('request', 'periodic', 'supplier', 'asset')", name="source_kind"),
         CheckConstraint("initiator IN ('cfo', 'executor', 'finance')", name="initiator"),
         UniqueConstraint("periodic_id", "period", name="uq_payment_requests_periodic_period"),
+        UniqueConstraint("contract_id", "lease_part", name="uq_payment_requests_contract_lease_part"),
+        CheckConstraint("lease_part IS NULL OR (lease_part IN ('advance','buyout') AND contract_id IS NOT NULL)",
+                        name="lease_part"),
         CheckConstraint("amount > 0", name="amount"),
         CheckConstraint("bank_account_id IS NULL OR cash_cfo_id IS NULL", name="source"),
         CheckConstraint("(status = 'paid') = (paid_on IS NOT NULL)", name="paid"),
@@ -79,6 +82,7 @@ class PaymentRequest(Base):
     step: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
     # периодический платёж: условия договора и месяц (первое число), за который создана заявка
     periodic_id: Mapped[int | None] = mapped_column(ForeignKey("contract_payments.id", ondelete="SET NULL"))
+    lease_part: Mapped[str | None] = mapped_column(String(10))
     # реестр на оплату: платёжка выгружена в банк-клиент (или отмечено «отправлено в банк»)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     sent_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))

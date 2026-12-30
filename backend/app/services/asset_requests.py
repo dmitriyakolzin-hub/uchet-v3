@@ -81,6 +81,8 @@ def validate(db: Session, req: AssetRequest) -> None:
 
 def total(req: AssetRequest) -> Decimal | None:
     """Стоимость закупки: цена × количество; лизинг — платёж × месяцы (цена с удорожанием)."""
+    if req.lease_total_share is not None:
+        return req.lease_total_share
     if req.purchase_kind == "leasing" and req.lease_payment is not None and req.lease_months:
         return round_money(req.lease_payment * req.lease_months)
     if req.price is not None:
@@ -127,6 +129,8 @@ def linked_payments(db: Session, req: AssetRequest) -> list[PaymentRequest]:
     conditions = [PaymentRequest.asset_request_id == req.id]
     if req.periodic_id is not None:
         conditions.append(PaymentRequest.periodic_id == req.periodic_id)
+        if req.lease_total_share is not None:
+            conditions.append((PaymentRequest.contract_id == req.contract_id) & PaymentRequest.lease_part.is_not(None))
     return list(db.scalars(select(PaymentRequest).where(or_(*conditions))
                            .order_by(PaymentRequest.pay_date, PaymentRequest.number)))
 
@@ -165,11 +169,11 @@ def create_payments(db: Session, req: AssetRequest, user: User) -> None:
         approval.event(db, pay, user, "approved", "решение финансового директора", "fd")
 
 
-def remove_payments(db: Session, req: AssetRequest) -> None:
+def remove_payments(db: Session, req: AssetRequest, user: User | None = None) -> None:
     """Убрать оплаты решения (при отмене): нельзя, если что-то уже оплачено. Лизинг — доля заявки уходит из платежа
     договора (последняя заявка договора — условия удаляются)."""
     try:
-        leasing.unset_lease(db, req)
+        leasing.unset_lease(db, req, user)
     except leasing.LeasingError as exc:
         raise AssetRequestError(str(exc)) from None
     linked = list(db.scalars(select(PaymentRequest).where(PaymentRequest.asset_request_id == req.id)))
@@ -185,7 +189,7 @@ def delete_request(db: Session, req: AssetRequest, user: User) -> None:
     if db.scalar(select(AssetReceipt.id).where(AssetReceipt.request_id == req.id).limit(1)) is not None:
         raise AssetRequestError("По заявке есть приёмки — сначала отмените приёмку имущества")
     try:
-        leasing.unset_lease(db, req)
+        leasing.unset_lease(db, req, user)
     except leasing.LeasingError as exc:
         raise AssetRequestError(str(exc)) from None
     for pay in db.scalars(select(PaymentRequest).where(PaymentRequest.asset_request_id == req.id)):
@@ -290,9 +294,7 @@ def receive(db: Session, req: AssetRequest, user: User, *, received_on: dt.date,
                            supplier_document_id=supplier_document_id, created_by=user.id)
     db.add(receipt)
     db.flush()
-    upgraded = None
-    if req.purchase_kind == "leasing" and req.lease_payment is not None and req.lease_months:
-        upgraded = round_money(req.lease_payment * req.lease_months / req.quantity)  # цена с удорожанием за штуку
+    upgraded = leasing.upgraded_price(req) if req.purchase_kind == "leasing" else None
     items = []
     for number in asset_service.next_numbers(db, req.organization_id, 1 if batch else quantity):
         item = AssetItem(

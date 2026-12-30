@@ -163,10 +163,13 @@ def hold(db, req, scope, decision, comment):
 
 def finance(db, req, scope, data):
     need(scope, req, "cfo", "financing")
-    contract_id = data.pop("contract_id", None)
-    if contract_id is not None and contract_id != req.contract_id:
-        raise WorkflowError("Договор выбирает юридическая служба на своём этапе")
-    data["contract_id"] = req.contract_id
+    previous_contract = req.contract_id
+    contract_id = data.get("contract_id", req.contract_id)
+    data["contract_id"] = contract_id
+    contract = db.get(Contract, contract_id) if contract_id else None
+    if contract_id and (not contract or contract.organization_id != req.organization_id
+                        or (not contract.is_active and contract_id != previous_contract)):
+        raise WorkflowError("Выберите действующий договор своей организации")
     data.setdefault("project_id", req.project_id)
     previous_project = req.project_id
     payment_plan = data.pop("payment_plan", None)
@@ -182,6 +185,15 @@ def finance(db, req, scope, data):
         if selected.counterparty_id is not None and data["purchase_kind"] != "leasing":
             data["counterparty_id"] = selected.counterparty_id
     lease = data["purchase_kind"] == "leasing"
+    shared = lease and contract and contract.lease_monthly is not None
+    if contract and contract_id != previous_contract and contract.kind != ("leasing" if lease else "supplier"):
+        raise WorkflowError("Выберите договор соответствующего вида")
+    if shared:
+        if not data.get("price") and not req.lease_basis_price:
+            raise WorkflowError("Для распределения лизинга нужна стоимость позиции")
+        # Условия договора не копируем целиком в каждую заявку. Доли появятся при согласовании.
+        data.update(lease_months=contract.lease_months, pay_date=contract.lease_first_on,
+                    lease_payment=req.lease_payment if req.periodic_id else None)
     if lease and not data.get("counterparty_id"):
         raise WorkflowError("Укажите лизингодателя")
     confirmed = data.pop("confirmed_lease_count", 0)
@@ -194,7 +206,7 @@ def finance(db, req, scope, data):
             if req.periodic_id is not None:
                 raise WorkflowError("У лизинга с графиком нельзя заменить стороны, вид закупки, цену, счёт, статью или проект")
             raise WorkflowError("По прежнему решению уже есть платежи: условия закупки менять нельзя")
-    if req.periodic_id is not None:
+    if req.periodic_id is not None and not shared:
         leasing.revise_lease(db, req, scope.user, lease_payment=data["lease_payment"],
                              lease_months=data["lease_months"], pay_date=data["pay_date"],
                              confirmed_lease_count=confirmed)
@@ -203,6 +215,9 @@ def finance(db, req, scope, data):
     if req.project_id is not None and req.cost_kind != "invest":
         req.cost_kind, req.budget_article_id = "invest", None
     assets.validate_decision(db, req)
+    if contract_id != previous_contract:
+        assets.event(db, req, scope.user, "contract",
+                     f"CFO выбрал договор № {contract.number}" if contract else "CFO снял выбор договора")
     if req.cost_kind:
         asset_route.check_cost(db, req)
     if req.needed_on:
@@ -221,6 +236,10 @@ def legal_contract(db, req, scope, contract_id):
     if contract_id != req.contract_id and (req.periodic_id is not None or assets.linked_payments(db, req)):
         raise WorkflowError("По прежнему договору уже есть график или платежи. Менять договор нельзя")
     previous = req.contract_id
+    if contract_id and contract_id != previous:
+        contract = db.get(Contract, contract_id)
+        if not contract or not contract.is_active or contract.organization_id != req.organization_id:
+            raise WorkflowError("Выберите действующий договор своей организации")
     with db.no_autoflush:
         req.contract_id = contract_id
         assets.validate_decision(db, req)
@@ -234,7 +253,8 @@ def legal_approve(db, req, scope, comment):
     assets.validate_decision(db, req)
     if not req.contract_id or not req.funding_source.strip():
         raise WorkflowError("Выберите договор; источник финансирования указывает CFO")
-    if req.purchase_kind == "leasing" and not (req.lease_payment and req.lease_months and req.pay_date):
+    shared = req.purchase_kind == "leasing" and db.get(Contract, req.contract_id).lease_monthly is not None
+    if req.purchase_kind == "leasing" and not shared and not (req.lease_payment and req.lease_months and req.pay_date):
         raise WorkflowError("CFO должен указать платёж, срок и дату первого платежа лизинга. Сохраните договор и верните заявку CFO")
     if req.periodic_id is None and not assets.linked_payments(db, req):
         finance_actor = db.get(User, req.financing_by)

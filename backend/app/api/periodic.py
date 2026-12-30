@@ -143,6 +143,7 @@ def list_terms(contract_id: int, user: CurrentUser, db: DbSession):
 def add_terms(contract_id: int, body: TermsIn, user: CurrentUser, db: DbSession):
     """Новые условия с даты: прежние закрываются днём раньше; заявки месяцев подстраиваются."""
     contract = _contract(db, user, contract_id, Perm.POST)
+    _guard_lease(db, contract.id)
     _check(db, contract.organization_id, contract.legal_entity_id, body)
     terms = ContractPayment(contract_id=contract.id, organization_id=contract.organization_id,
                             legal_entity_id=contract.legal_entity_id, counterparty_id=contract.counterparty_id,
@@ -156,6 +157,11 @@ def add_terms(contract_id: int, body: TermsIn, user: CurrentUser, db: DbSession)
     db.commit()
     db.refresh(terms)
     return _terms_out(terms)
+
+
+def _guard_lease(db, contract_id):
+    if contract_id and db.get(Contract, contract_id, with_for_update=True).lease_monthly is not None:
+        raise HTTPException(422, detail="График изменяется в общих условиях договора на вкладке «Лизинг»")
 
 
 def _terms(db: Session, user: User, terms_id: int) -> ContractPayment:
@@ -208,6 +214,7 @@ def update_terms(terms_id: int, body: StandaloneIn | TermsIn, user: CurrentUser,
     """Исправить запись условий (сумма, число, периодичность, дата окончания …); у платежа без договора — и юрлицо,
     контрагента; для смены суммы договора с даты — новая запись."""
     terms = _terms(db, user, terms_id)
+    _guard_lease(db, terms.contract_id)
     data = body.model_dump()
     if terms.contract_id is None:
         if not isinstance(body, StandaloneIn):
@@ -231,6 +238,7 @@ def update_terms(terms_id: int, body: StandaloneIn | TermsIn, user: CurrentUser,
 @router.delete("/contract-payments/{terms_id}", status_code=204)
 def delete_terms(terms_id: int, user: CurrentUser, db: DbSession) -> Response:
     terms = _terms(db, user, terms_id)
+    _guard_lease(db, terms.contract_id)
     organization_id = terms.organization_id
     if db.scalar(select(PaymentRequest.id).where(PaymentRequest.periodic_id == terms.id,
                                                  PaymentRequest.status.in_(("approved", "paid"))).limit(1)):

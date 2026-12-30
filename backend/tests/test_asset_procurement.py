@@ -207,7 +207,7 @@ def test_finance_subproject_scope_and_payment_link(client, procurement, db, make
 def test_finance_contract_and_lessor_validation(client, procurement):
     e = procurement
     req, _, _ = to_finance(client, e)
-    call(client, e, req, "finance", actor="h", expected=422, **{**financing(e), "contract_id": e["contract"]["id"]})
+    call(client, e, req, "finance", actor="h", expected=422, **{**financing(e), "contract_id": 999999})
     data = {**financing(e), "funding_source": "Лизинг", "purchase_kind": "leasing", "contract_id": None,
             "counterparty_id": None}
     call(client, e, req, "finance", actor="h", expected=422, **data)

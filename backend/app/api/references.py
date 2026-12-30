@@ -110,6 +110,14 @@ CURRENCY = Ref(Currency, "Валюта", org_scoped=False)
 PROJECT = Ref(InvestmentProject, "Инвестпроект")
 
 
+def _check_contract(db, obj: Contract, creating: bool) -> None:
+    if not creating and obj.lease_monthly is not None and any(
+        inspect(obj).attrs[key].history.has_changes()
+        for key in ("legal_entity_id", "counterparty_id", "kind", "currency_id")
+    ):
+        raise ValueError("У договора с общими условиями лизинга нельзя менять стороны, вид и валюту")
+
+
 def _check_counterparty(_db, obj: Counterparty, _creating: bool) -> None:
     s.check_inn_for_kind(obj.kind, obj.inn)
 
@@ -278,7 +286,7 @@ for resource in (
         create_perms=(Perm.EDIT_REFERENCE, Perm.POST),
     ),
     OrgResource(
-        path="contracts", model=Contract, title="Договор",
+        path="contracts", model=Contract, title="Договор", check=_check_contract,
         create_schema=s.ContractCreate, update_schema=s.ContractUpdate, out_schema=s.ContractOut,
         conflict_message="Такой договор уже есть",
         order_by=lambda m: [m.contract_date.desc().nulls_last(), m.number],

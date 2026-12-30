@@ -294,7 +294,9 @@ export function assetRequestsTab(box, ctx) {
           el("td", {}, r.cfo_name, r.executor_name ? el("div", { class: "muted small" }, `закупает: ${r.executor_name}`) : ""),
           el("td", {}, r.needed_on ? ruDate(r.needed_on) : ""),
           el("td", {}, r.counterparty_name),
-          el("td", {}, r.purchase_kind_title, r.purchase_kind === "leasing" && r.lease_payment ? el("div", { class: "muted small" }, `${money(r.lease_payment)} × ${r.lease_months ?? "?"} мес.${r.lease_pending ? " (ориентир)" : ""}`) : ""),
+          el("td", {}, r.purchase_kind_title, r.lease_total_share!=null
+            ? el("div",{class:"muted small"},"Доля по договору · "+money(r.lease_total_share)+" ₽")
+            : r.purchase_kind === "leasing" && r.lease_payment ? el("div", { class: "muted small" }, `${money(r.lease_payment)} × ${r.lease_months ?? "?"} мес.${r.lease_pending ? " (ориентир)" : ""}`) : ""),
           el("td", { class: "num" }, r.total ? money(r.total) : r.amount ? `≈ ${money(r.amount)}` : ""),
           el("td", {}, budgetBadge(r)),
           el("td", {}, r.delivered_on ? `доставлено ${ruDate(r.delivered_on)}` : r.expected_on ? `ожидается ${ruDate(r.expected_on)}` : "",
@@ -335,8 +337,7 @@ export function assetRequestsTab(box, ctx) {
         if(["financing","legal_review"].includes(s) && (s==="financing" ? p.cfo : p.legal) && key!=="trash") return ["wf-hold",key];
       }
       if(["waiting","trash","rejected"].includes(s) && p.ceo && key==="selection") return ["wf-ceo","selection"];
-      if(s==="ordered" && key==="shipped" && r.can_delivery) return ["shipped"];
-      if(["ordered","shipped"].includes(s) && key==="delivered" && r.can_delivery) return ["delivered"];
+      if(s==="ordered" && key==="delivery" && r.can_delivery) return ["delivery"];
       if(["ordered","shipped","delivered"].includes(s) && key==="received" && r.can_receive) return ["receive"];
       return null;
     };
@@ -353,6 +354,8 @@ export function assetRequestsTab(box, ctx) {
             for(const c of track.children)c.classList.toggle("drop-available",Boolean(dropAction(r,c.dataset.column)));},
           ondragend:()=>{dragged=null;for(const c of track.children)c.classList.remove("drop-available","drop-target");}},
           el("div",{class:"kanban-meta"},selectionBox(r),` № ${r.number} · ${ruDate(r.created_at.slice(0,10))}`),
+          key==="delivery" ? el("span",{class:"badge"},(r.workflow_stage||r.status)==="shipped" ? "Отгружено" :
+            "Доставлено" + (r.delivered_on ? " " + ruDate(r.delivered_on) : "")) : "",
           ["ceo","funding"].includes(key) ? el("span",{class:"badge"},r.workflow_stage==="ceo_review" ? "Направление в подбор" :
             r.workflow_stage==="offer_review" ? "Утверждение варианта" : r.workflow_stage==="financing" ? "Решение CFO" : "Ожидает юристов ЦФУ 2.5") : "",
           el("button",{type:"button",class:"kanban-title",onclick:()=>openCard(r)},`${r.name} × ${r.quantity}`),
@@ -552,6 +555,20 @@ export function assetRequestsTab(box, ctx) {
         fields: [{ name: "reason", label: action === "revise" ? "Что доработать" : "Причина", type: "textarea", required: true }], submitText: titles[action][1],
         onSubmit: async (v) => { await api.post(`/api/asset-requests/${r.id}/${action}`, { reason: v.reason }); await load(); } });
     } else if (action === "receive") receive(r);
+    else if (action === "delivery") {
+      const dialog=openForm({title:"Поставка по заявке № " + r.number,fields:[
+        {name:"status",label:"Состояние поставки",type:"select",options:[["shipped","Отгружено"],["delivered","Доставлено"]]},
+        {name:"on",label:"Дата доставки",type:"date"}],values:{on:new Date().toISOString().slice(0,10)},
+        onSubmit:async v=>{await api.post("/api/asset-requests/"+r.id+"/delivery",
+          {status:v.status,on:v.status==="delivered"?v.on:null});await load();}});
+      const form=dialog.querySelector("form");
+      const update=()=>{
+        const delivered=form.elements.status.value==="delivered";
+        form.elements.on.required=delivered;
+        form.elements.on.hidden=form.querySelector('label[for="f-on"]').hidden=!delivered;
+      };
+      form.elements.status.addEventListener("change",update);update();
+    }
     else if (action === "delivered") {
       openForm({ title: `Доставлено: заявка № ${r.number}`, fields: [{ name: "on", label: "Дата доставки", type: "date", required: true }],
         values: { on: new Date().toISOString().slice(0, 10) }, submitText: "Отметить",
@@ -589,7 +606,7 @@ export function assetRequestsTab(box, ctx) {
       toast(err.message, "error");
       return;
     }
-    const own = leases.filter((c) => c.legal_entity_id === r.legal_entity_id);
+    const own = leases.filter((c) => c.legal_entity_id === r.legal_entity_id && c.is_active);
     const label = (c) => `${c.title} — ${c.counterparty_name}` + (c.payment ? ` (${money(c.payment)} в мес. × ${c.months})` : "");
     const banks = options(ref.bankAccounts.filter((b) => b.legal_entity_id === r.legal_entity_id), (b) => `${b.name} ··${b.number.slice(-4)}`);
     const articles = ref.leafArticles.filter((a) => a.is_active && a.is_cash_flow && a.cash_flow_direction === "outflow" && !a.is_transfer);
@@ -601,6 +618,7 @@ export function assetRequestsTab(box, ctx) {
         { name: "number", label: "№ договора" },
         { name: "contract_date", label: "Дата договора", type: "date" },
         { name: "lease_payment", label: "Платёж по этой заявке в месяц, ₽", required: true, placeholder: "0,00" },
+        { name: "lease_basis_price", label: "Цена за единицу для распределения стоимости, ₽" },
         { name: "lease_months", label: "Срок, месяцев", type: "number" },
         { name: "pay_date", label: "Дата первого платежа", type: "date" },
         { name: "bank_account_id", label: "Расчётный счёт", type: "select", options: banks },
@@ -608,14 +626,15 @@ export function assetRequestsTab(box, ctx) {
       ],
       values: { lease_payment: r.lease_payment ? money(r.lease_payment) : "", lease_months: r.lease_months ? String(r.lease_months) : "",
         article_id: String(ref.articleByKey.get("asset_purchase")?.id ?? "") },
-      extra: el("p", { class: "muted small" }, "Если по договору уже заполнен лизинг другой заявки, срок и даты берутся из договора, "
-        + "а платёж договора увеличивается на платёж этой заявки. В календаре — периодический платёж «Лизинг: договор № …»."),
+      extra: el("p", { class: "muted small" }, "При общих условиях стоимость договора делится по цене и количеству. "
+        + "При прежнем расчёте платёж договора увеличивается на платёж этой заявки."),
       submitText: "Сохранить",
       onSubmit: async (v) => {
         const body = { lease_payment: parseNumber(v.lease_payment) };
         if (v.contract_id) body.contract_id = Number(v.contract_id);
         else Object.assign(body, { counterparty_id: idOrNull(v.counterparty_id), number: v.number ?? "", contract_date: v.contract_date || null });
         const existing = own.find((c) => String(c.id) === v.contract_id);
+        if (existing?.shared && !r.price) body.lease_basis_price=parseNumber(v.lease_basis_price);
         if (!existing?.payment) {
           Object.assign(body, { lease_months: v.lease_months ? Number(v.lease_months) : null, pay_date: v.pay_date || null,
             bank_account_id: idOrNull(v.bank_account_id), article_id: idOrNull(v.article_id) });
@@ -632,6 +651,10 @@ export function assetRequestsTab(box, ctx) {
     };
     const toggle = () => {
       const existing = own.find((c) => String(c.id) === form.elements.contract_id.value);
+      form.elements.lease_payment.required=!existing?.shared;
+      form.elements.lease_basis_price.required=!!existing?.shared && !r.price;
+      nodes("lease_basis_price").forEach(x=>{x.hidden=!form.elements.lease_basis_price.required;});
+      nodes("lease_payment").forEach(x=>{x.hidden=!!existing?.shared;});
       ["counterparty_id", "number", "contract_date"].forEach((n) => nodes(n).forEach((x) => { x.hidden = Boolean(existing); }));
       ["lease_months", "pay_date", "bank_account_id", "article_id"].forEach((n) => nodes(n).forEach((x) => { x.hidden = Boolean(existing?.payment); }));
     };
@@ -840,7 +863,8 @@ export function assetRequestsTab(box, ctx) {
         field("Вариант закупки", item.purchase_kind_title + (item.lease_pending ? " — ждём договор лизинга" : "")),
         field("Договор лизинга", item.purchase_kind === "leasing" ? item.contract_name : ""),
         field("Цена за единицу", item.price ? `${money(item.price)} ₽` : ""),
-        field("Лизинг", item.purchase_kind === "leasing" && item.lease_payment
+        field("Лизинг", item.lease_total_share!=null ? "Доля по договору "+money(item.lease_total_share)+" ₽" :
+          item.purchase_kind === "leasing" && item.lease_payment
           ? `${money(item.lease_payment)} ₽ × ${item.lease_months ?? "?"} мес.${item.lease_pending ? " (ориентир)" : ""}` : ""),
         field("Стоимость", item.total ? `${money(item.total)} ₽${item.purchase_kind === "leasing" ? " (с удорожанием)" : ""}` : ""),
         field("Дата оплаты", item.pay_date ? ruDate(item.pay_date) : ""),
@@ -872,8 +896,9 @@ export function assetRequestsTab(box, ctx) {
               toast(err.message, "error");
             }
           } }, "Отменить приёмку") : "")))) : "",
-      item.payments.length ? el("h3", {}, "Оплаты в платёжном календаре") : "",
+      item.payments.length ? el("h3", {}, item.lease_total_share!=null?"Общие платежи договора в календаре":"Оплаты в платёжном календаре") : "",
       item.payments.length ? el("ul", {}, ...item.payments.map((p) => el("li", {},
+        p.lease_part==="advance"?"Первоначальный взнос · ":p.lease_part==="buyout"?"Выкуп · ":"",
         `Заявка на оплату № ${p.number} — ${ruDate(p.pay_date)}, ${money(p.amount)} ₽, ${p.status_title}${p.operation_number ? ` · операция № ${p.operation_number}` : ""}`))) : "",
       el("h3", {}, "История"),
       el("ul", { class: "asset-history" }, ...events.map((e) => el("li", {},

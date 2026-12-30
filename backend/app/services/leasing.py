@@ -11,7 +11,7 @@ import datetime as dt
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.money import round_money
@@ -51,12 +51,19 @@ def request_items(db: Session, req: AssetRequest) -> list[AssetItem]:
 
 
 def upgraded_price(req: AssetRequest) -> Decimal | None:
+    if req.lease_total_share is not None:
+        return round_money(req.lease_total_share / req.quantity)
     if req.lease_payment is None or not req.lease_months:
         return None
     return round_money(req.lease_payment * req.lease_months / req.quantity)
 
 
-def set_lease(db: Session, req: AssetRequest, user: User, *, contract_id: int, payment: Decimal,
+def payment_filter(terms):
+    return or_(PaymentRequest.periodic_id == terms.id, and_(PaymentRequest.contract_id == terms.contract_id,
+                                                           PaymentRequest.lease_part.is_not(None)))
+
+
+def set_lease(db: Session, req: AssetRequest, user: User, *, contract_id: int, payment: Decimal | None,
               months: int | None, first_payment: dt.date | None, bank_account_id: int | None,
               article_id: int | None) -> str:
     """Заполнить лизинг по заявке; возвращает текст для истории."""
@@ -69,6 +76,11 @@ def set_lease(db: Session, req: AssetRequest, user: User, *, contract_id: int, p
         raise LeasingError("Выберите договор вида «Лизинг»")
     if req.legal_entity_id is not None and contract.legal_entity_id != req.legal_entity_id:
         raise LeasingError("Договор лизинга — того юрлица, которое покупает по заявке")
+    shared = contract.lease_monthly is not None
+    if shared:
+        if not contract.is_active:
+            raise LeasingError("Договор лизинга закрыт")
+        payment, months, first_payment = contract.lease_monthly, contract.lease_months, contract.lease_first_on
     if payment is None or payment <= 0:
         raise LeasingError("Укажите ежемесячный платёж по этой заявке")
     terms = lease_terms(db, contract.id)
@@ -101,7 +113,7 @@ def set_lease(db: Session, req: AssetRequest, user: User, *, contract_id: int, p
         db.add(terms)
         db.flush()
         text = f"новые условия: {_money(payment)} в месяц × {months} мес. с {first_payment:%d.%m.%Y}"
-    else:
+    elif not shared:
         terms.amount = terms.amount + payment
         terms.description = (f"{terms.description}, № {req.number}" if terms.description else
                              f"заявка на имущество № {req.number}")[:500]
@@ -112,6 +124,13 @@ def set_lease(db: Session, req: AssetRequest, user: User, *, contract_id: int, p
         terms.valid_from, terms.id
     if bank_account_id and req.bank_account_id is None:
         req.bank_account_id = bank_account_id
+    if shared:
+        from app.services import asset_lease_contracts as common
+
+        db.flush()
+        rows = common.members(db, contract, terms)
+        common.sync(db, contract, terms, rows, user, f"Добавлена заявка № {req.number}")
+        return f"Общие условия договора № {contract.number}, доля заявки {_money(req.lease_total_share)} ₽"
     price = upgraded_price(req)
     for item in request_items(db, req):
         item.lease_contract_id, item.upgraded_price = contract.id, price
@@ -136,6 +155,8 @@ def revise_lease(db: Session, req: AssetRequest, user: User, *, lease_payment: D
     """Исправить существующий график на месте. Срок и первая дата общие, доля платежа индивидуальна."""
     from app.services import asset_requests as assets, asset_route
 
+    if req.lease_total_share is not None:
+        raise LeasingError("Измените общие условия в карточке договора на вкладке «Лизинг»")
     if req.purchase_kind != "leasing" or req.periodic_id is None or not req.contract_id or not req.lease_payment:
         raise LeasingError("Сначала оформите договор и график лизинга")
     if not lease_payment or lease_payment <= 0 or not lease_months or not 1 <= lease_months <= MAX_MONTHS or not pay_date:
@@ -208,11 +229,17 @@ def revise_lease(db: Session, req: AssetRequest, user: User, *, lease_payment: D
     periodic.ensure(db, req.organization_id, lease=terms)
 
 
-def unset_lease(db: Session, req: AssetRequest) -> None:
+def unset_lease(db: Session, req: AssetRequest, user: User | None = None) -> None:
     """Снять сведения о лизинге: доля заявки уходит из платежа договора; последняя заявка договора — условия
     и неоплаченные заявки на оплату удаляются (если по ним уже платили — нельзя)."""
     if req.periodic_id is None:
         return
+    if req.lease_total_share is not None:
+        from app.services import asset_lease_contracts as common
+
+        contract = db.get(Contract, req.contract_id, with_for_update=True)
+        terms = db.get(ContractPayment, req.periodic_id, with_for_update=True)
+        return common.detach(db, contract, terms, req, user)
     terms = db.get(ContractPayment, req.periodic_id)
     others = db.scalar(select(func.count(AssetRequest.id)).where(AssetRequest.periodic_id == req.periodic_id,
                                                                  AssetRequest.id != req.id)) or 0
@@ -264,11 +291,16 @@ def overview(db: Session, organization_id: int) -> list[ContractView]:
     result = []
     for c in contracts:
         terms = lease_terms(db, c.id)
-        payments = list(db.scalars(select(PaymentRequest).where(PaymentRequest.periodic_id == terms.id)
+        payments = list(db.scalars(select(PaymentRequest).where(payment_filter(terms))
                                    .order_by(PaymentRequest.pay_date))) if terms else []
         months = months_of(terms) if terms else None
+        total = round_money(terms.amount * months) if terms else None
+        if c.lease_monthly is not None:
+            from app.services import asset_lease_contracts as common
+
+            total, months = common.total(c), c.lease_months
         result.append(ContractView(
-            contract=c, terms=terms, months=months, total=round_money(terms.amount * months) if terms else None,
+            contract=c, terms=terms, months=months, total=total,
             paid=sum((p.amount for p in payments if p.status == "paid"), ZERO),
             requests=list(db.scalars(select(AssetRequest).where(AssetRequest.contract_id == c.id,
                                                                 AssetRequest.purchase_kind == "leasing")
@@ -290,9 +322,10 @@ def remaining_by_item(db: Session, items: list[AssetItem]) -> dict[int, Decimal]
             terms = lease_terms(db, item.lease_contract_id)
             share = None
             if terms is not None:
-                total = terms.amount * months_of(terms)
+                contract = db.get(Contract, item.lease_contract_id)
+                total = terms.amount * months_of(terms) + (contract.lease_advance or ZERO) + (contract.lease_buyout or ZERO)
                 paid = db.scalar(select(func.coalesce(func.sum(PaymentRequest.amount), 0)).where(
-                    PaymentRequest.periodic_id == terms.id, PaymentRequest.status == "paid")) or 0
+                    payment_filter(terms), PaymentRequest.status == "paid")) or 0
                 share = max(ZERO, (total - Decimal(paid)) / total) if total else None
             shares[item.lease_contract_id] = share
         share = shares[item.lease_contract_id]

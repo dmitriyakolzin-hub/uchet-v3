@@ -190,6 +190,13 @@ class ContractUpdate(BaseModel):
 
 
 class ContractOut(_Out):
+    lease_monthly: Decimal | None = None
+    lease_months: int | None = None
+    lease_first_on: dt.date | None = None
+    lease_advance: Decimal | None = None
+    lease_advance_on: dt.date | None = None
+    lease_buyout: Decimal | None = None
+    lease_buyout_on: dt.date | None = None
     id: int
     organization_id: int
     counterparty_id: int
