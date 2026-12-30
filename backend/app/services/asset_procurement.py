@@ -1,10 +1,11 @@
 """Маршрут CEO → подбор → CEO → CFO → юридическая служба → заказ."""
 import datetime as dt
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
 from app.core.permissions import Perm, Role
-from app.models import Contract, Counterparty, Employee, Executor, Membership, User
+from app.models import (AssetReceipt, AssetRequest, Contract, Counterparty, Currency, Employee, Executor,
+                        LegalEntity, Membership, PaymentRequest, User)
 from app.models.asset import AssetRequestOffer
 from app.services import asset_requests as assets, asset_route, leasing
 
@@ -16,6 +17,7 @@ STAGES = {
     "trash": "Корзина", "rejected": "Отказ",
 }
 ACTIVE = ("ceo_review", "selection", "offer_review", "financing", "legal_review")
+CONTRACT_STAGES = ("financing", "legal_review")
 RAW = {"draft": "draft", "waiting": "revision", "trash": "cancelled", "rejected": "rejected",
        "ordered": "ordered", "shipped": "shipped", "delivered": "delivered", "received": "received"}
 
@@ -246,6 +248,105 @@ def legal_contract(db, req, scope, contract_id):
     if previous != contract_id:
         contract = db.get(Contract, contract_id) if contract_id else None
         assets.event(db, req, scope.user, "contract", f"Договор № {contract.number}" if contract else "Связь с договором снята")
+
+
+def can_group_contracts(scope):
+    return Perm.SUPERVISE in scope.perms or scope.workflow_legal
+
+
+def selected_suppliers(db, rows):
+    ids = [r.id for r in rows if r.selected_offer_id]
+    if not ids:
+        return {}
+    return dict(db.execute(select(AssetRequest.id, AssetRequestOffer.counterparty_id)
+        .join(AssetRequestOffer, AssetRequest.selected_offer_id == AssetRequestOffer.id)
+        .where(AssetRequest.id.in_(ids), AssetRequestOffer.request_id == AssetRequest.id)).all())
+
+
+def _group_contract(db, rows, contract_id, data):
+    org_id = rows[0].organization_id
+    if contract_id is not None:
+        contract = db.scalar(select(Contract).where(
+            Contract.organization_id == org_id, Contract.id == contract_id, Contract.is_active,
+            Contract.kind.in_(("supplier", "leasing"))).with_for_update())
+        if contract is None:
+            raise WorkflowError("Выберите действующий договор поставки или лизинга своей организации")
+    else:
+        projects = {r.project_id if r.cost_kind == "invest" else None for r in rows}
+        contract = Contract(organization_id=org_id, project_id=projects.pop() if len(projects) == 1 else None, **data)
+        if db.get(Currency, contract.currency_id) is None:
+            raise WorkflowError("Валюта не найдена")
+    if not db.scalar(select(LegalEntity.id).where(LegalEntity.id == contract.legal_entity_id,
+                     LegalEntity.organization_id == org_id, LegalEntity.is_active)):
+        raise WorkflowError("Выберите действующее юрлицо своей организации")
+    # Сериализуем одновременное создание договоров с одним контрагентом.
+    party = select(Counterparty.id).where(Counterparty.id == contract.counterparty_id,
+        Counterparty.organization_id == org_id, Counterparty.is_active)
+    if not db.scalar(party.with_for_update() if contract_id is None else party):
+        raise WorkflowError("Выберите действующего контрагента своей организации")
+    if contract_id is None:
+        duplicate = select(Contract.id).where(Contract.organization_id == org_id,
+            Contract.counterparty_id == contract.counterparty_id, Contract.legal_entity_id == contract.legal_entity_id,
+            Contract.kind == contract.kind, func.lower(func.trim(Contract.number)) == func.lower(contract.number))
+        if contract.contract_date:
+            duplicate = duplicate.where(or_(Contract.contract_date == contract.contract_date,
+                                            Contract.contract_date.is_(None)))
+        if db.scalar(duplicate):
+            raise WorkflowError("Договор с таким номером уже есть у этих сторон. Выберите его из списка")
+        db.add(contract)
+        db.flush()
+    return contract
+
+
+def bulk_contract(db, rows, scope, contract_id, data, replacements):
+    """Привязка не заменяет решение CFO и юридическое согласование."""
+    for req in rows:
+        if req.workflow_stage not in CONTRACT_STAGES:
+            raise WorkflowError(f"Заявка № {req.number} должна быть на финансировании или согласовании договора")
+    contract = _group_contract(db, rows, contract_id, data)
+    lease = contract.kind == "leasing"
+    suppliers = {} if lease else selected_suppliers(db, rows)
+    ids = [r.id for r in rows if r.contract_id != contract.id]
+    # Графики защищены по periodic_id, остальные оплаты и приёмки проверяем сразу для всей группы.
+    blocked = set(db.scalars(select(PaymentRequest.asset_request_id).where(PaymentRequest.asset_request_id.in_(ids))))
+    blocked.update(db.scalars(select(AssetReceipt.request_id).where(AssetReceipt.request_id.in_(ids))))
+    changed = 0
+    for req in rows:
+        try:
+            if req.legal_entity_id not in (None, contract.legal_entity_id):
+                raise WorkflowError("другое юрлицо покупателя")
+            if req.purchase_kind and (req.purchase_kind == "leasing") != lease:
+                raise WorkflowError("вид договора не соответствует варианту закупки")
+            if req.counterparty_id not in (None, contract.counterparty_id):
+                raise WorkflowError("другой лизингодатель" if lease else "другой поставщик")
+            if not lease and req.selected_offer_id:
+                if req.id not in suppliers:
+                    raise WorkflowError("утверждённое предложение не найдено")
+                if suppliers[req.id] not in (None, contract.counterparty_id):
+                    raise WorkflowError("CEO утвердил предложение другого поставщика")
+            previous = req.contract_id
+            if previous == contract.id:
+                continue
+            if req.periodic_id or req.legal_approved_at or req.id in blocked:
+                raise WorkflowError("уже есть согласование, график, оплаты или приёмки")
+            if previous is not None and replacements.get(req.id) != previous:
+                raise WorkflowError("уже указан другой договор. Обновите список и подтвердите замену")
+            req.contract_id = contract.id
+            if req.workflow_stage == "financing":
+                req.legal_entity_id = contract.legal_entity_id
+                req.counterparty_id = contract.counterparty_id
+                if lease:
+                    req.purchase_kind = "leasing"
+            else:
+                assets.validate_decision(db, req)
+            note = f"Выбран общий договор № {contract.number}"
+            if previous:
+                note += f" взамен № {db.get(Contract, previous).number}"
+            assets.event(db, req, scope.user, "contract", note)
+            changed += 1
+        except (WorkflowError, assets.AssetRequestError) as exc:
+            raise WorkflowError(f"Заявка № {req.number}: {exc}. Изменения не сохранены") from None
+    return contract, changed
 
 
 def legal_approve(db, req, scope, comment):

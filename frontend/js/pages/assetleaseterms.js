@@ -16,14 +16,18 @@ export function dated(amount, day) {
   return day ? money(amount) + " ₽ · " + ruDate(day) : "нет";
 }
 
+export async function openConditions(contractId, onSaved) {
+  const url="/api/contracts/"+contractId+"/asset-lease";
+  edit(url, await api.get(url), onSaved);
+}
+
 export function conditionsButton(contractId, label, onSaved) {
   return el("button", {type:"button",class:"secondary",onclick:async event => {
     event.stopPropagation();
     const button=event.currentTarget;
     button.disabled=true;
     try {
-      const url="/api/contracts/"+contractId+"/asset-lease";
-      edit(url, await api.get(url), onSaved);
+      await openConditions(contractId, onSaved);
     } catch (e) { toast(e.message, "error"); }
     finally {button.disabled=false;}
   }}, label);

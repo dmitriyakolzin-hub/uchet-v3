@@ -108,6 +108,19 @@ class BulkStageIn(StageIn):
     ids: Annotated[list[Annotated[int, Field(gt=0)]], Field(min_length=1, max_length=200)]
 
 
+class GroupContractIn(NewContractIn):
+    kind: Literal["supplier", "leasing"]
+    legal_entity_id: int
+    counterparty_id: int
+
+
+class BulkContractIn(BaseModel):
+    ids: Annotated[list[Annotated[int, Field(gt=0)]], Field(min_length=2, max_length=200)]
+    contract_id: int | None = None
+    new_contract: GroupContractIn | None = None
+    replacements: dict[int, int] = Field(default_factory=dict, max_length=200)
+
+
 class AllocationPart(BaseModel):
     plan_id: int
     amount: Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=2)]
@@ -284,17 +297,40 @@ def return_stage(request_id: int, body: StageIn, user: CurrentUser, db: DbSessio
     return _save(db, req, scope)
 
 
+def _bulk_rows(db, scope, org_id, ids):
+    if len(set(ids)) != len(ids):
+        raise HTTPException(422, detail="Заявка указана повторно")
+    rows = list(db.scalars(select(AssetRequest).where(AssetRequest.organization_id == org_id,
+        AssetRequest.id.in_(ids)).order_by(AssetRequest.id).with_for_update().execution_options(populate_existing=True)))
+    if len(rows) != len(ids) or any(not scope.visible(r) for r in rows):
+        raise HTTPException(404, detail="Часть заявок не найдена в этой организации")
+    return rows
+
+
+@router.post("/organizations/{org_id}/asset-requests/workflow/bulk-contract")
+def bulk_contract(org_id: int, body: BulkContractIn, user: CurrentUser, db: DbSession):
+    scope = Scope(db, user, org_id)
+    if not flow.can_group_contracts(scope):
+        raise HTTPException(403, detail="Собрать заявки в договор могут CFO, администратор и юридическая служба")
+    if (body.contract_id is None) == (body.new_contract is None):
+        raise HTTPException(422, detail="Выберите существующий договор или заполните новый")
+    rows = _bulk_rows(db, scope, org_id, body.ids)
+    try:
+        contract, changed = _run(db, lambda: flow.bulk_contract(db, rows, scope, body.contract_id,
+            body.new_contract.model_dump() if body.new_contract else None, body.replacements))
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, detail="Не удалось сохранить договор. Обновите список и повторите") from None
+    return {"changed": changed, "contract": ContractOut.model_validate(contract)}
+
+
 @router.post("/organizations/{org_id}/asset-requests/workflow/bulk-stage")
 def bulk_stage(org_id: int, body: BulkStageIn, user: CurrentUser, db: DbSession):
     scope = Scope(db, user, org_id)
     if not (user.is_admin or scope.workflow_role == "ceo"):
         raise HTTPException(403, detail="Массовая смена этапа доступна администратору и CEO")
-    if len(set(body.ids)) != len(body.ids):
-        raise HTTPException(422, detail="Заявка указана повторно")
-    rows = list(db.scalars(select(AssetRequest).where(AssetRequest.organization_id == org_id,
-        AssetRequest.id.in_(body.ids)).order_by(AssetRequest.id).with_for_update().execution_options(populate_existing=True)))
-    if len(rows) != len(body.ids) or any(not scope.visible(r) for r in rows):
-        raise HTTPException(404, detail="Часть заявок не найдена в этой организации")
+    rows = _bulk_rows(db, scope, org_id, body.ids)
     changed = 0
     def apply():
         nonlocal changed

@@ -263,7 +263,7 @@ export function procurementUI(ctx, reload) {
     const lessor = kind === "leasing" ? String(r.counterparty_id ?? "") : "";
     const locked = !!data.lease_request_count;
     const notice = locked && !data.lease_contract?.lease_monthly ? leaseNotice(r, data.lease_request_count) : null;
-    const leaseHint = notice?.element || el("p",{class:"muted small"},"Выберите готовый договор или оставьте поле пустым для юридической службы. Новый договор создают юристы.");
+    const leaseHint = notice?.element || el("p",{class:"muted small"},"Выберите готовый договор или оставьте поле пустым для юридической службы. Для нескольких заявок есть кнопка «Собрать в один договор» в списке.");
     const contractPanel = el("div",{class:"contract-lease-panel"});
     let shared = false;
     const plan = paymentEditor(data.payment_plan);
