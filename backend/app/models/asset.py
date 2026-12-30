@@ -253,6 +253,8 @@ class AssetRequest(Base):
     article_id: Mapped[int | None] = mapped_column(ForeignKey("articles.id", ondelete="RESTRICT"))  # статья ДДС
     lease_payment: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))  # ежемесячный платёж лизинга
     lease_months: Mapped[int | None] = mapped_column(BigInteger)
+    lease_total_share: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))  # полная доля с авансом и выкупом
+    lease_basis_price: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))  # для прежних заявок без цены
     periodic_id: Mapped[int | None] = mapped_column(ForeignKey("contract_payments.id", ondelete="SET NULL"))
     decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -144,7 +144,8 @@ class LeaseIn(BaseModel):
     counterparty_id: int | None = None  # новый договор: лизингодатель, № и дата
     number: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] = ""
     contract_date: dt.date | None = None
-    lease_payment: Money
+    lease_payment: Money | None = None  # при общих условиях платёж берётся из договора
+    lease_basis_price: Money | None = None
     lease_months: Annotated[int, Field(ge=1, le=service.MAX_LEASE_MONTHS)] | None = None
     pay_date: dt.date | None = None  # первый платёж
     bank_account_id: int | None = None
@@ -162,6 +163,7 @@ class DeliveryIn(BaseModel):
 
 
 class PaymentOut(BaseModel):
+    lease_part: str | None = None
     id: int
     number: int
     pay_date: dt.date | None = None
@@ -229,6 +231,7 @@ class RequestOut(BaseModel):
     can_mark: bool = False  # финансовый директор меняет отметку о бюджете
     can_delivery: bool = False  # статус поставки
     lease_pending: bool = False  # решение «лизинг», ждём договор лизинга (21.2)
+    lease_total_share: Decimal | None = None
     model_name: str
     counterparty_id: int | None
     counterparty_name: str
@@ -493,7 +496,7 @@ def _out(db: Session, requests: list[AssetRequest], scope: Scope) -> list[Reques
             reserved_amount=reservation,
             can_mark=r.status == "pending" and Perm.SUPERVISE in scope.perms,
             can_delivery=r.status in ("approved", "ordered", "shipped") and scope.can_delivery(r),
-            lease_pending=leasing.pending(r),
+            lease_pending=leasing.pending(r), lease_total_share=r.lease_total_share,
             id=r.id, organization_id=r.organization_id, number=r.number, status=r.status,
             status_title=workflow.STAGES.get(r.workflow_stage, ASSET_REQUEST_STATUSES[r.status]), name=r.name, quantity=r.quantity,
             category_id=r.category_id, category_name=categories.get(r.category_id, ""), cfo_id=r.cfo_id,
@@ -510,6 +513,7 @@ def _out(db: Session, requests: list[AssetRequest], scope: Scope) -> list[Reques
             expected_on=r.expected_on, delivered_on=r.delivered_on, created_by_name=users.get(r.created_by, ""),
             created_at=r.created_at, decided_by_name=users.get(r.decided_by, ""), decided_at=r.decided_at,
             payments=[PaymentOut(id=p.id, number=p.number, pay_date=p.pay_date, amount=p.amount, status=p.status,
+                                 lease_part=p.lease_part,
                                  status_title=PAYMENT_STATUS_TITLES[p.status],
                                  operation_number=db.get(Operation,p.operation_id).number if p.operation_id and db.get(Operation,p.operation_id) else None)
                       for p in service.linked_payments(db, r)] if r.workflow_stage or r.status not in ("draft", "pending", "revision", "rejected") else [],
@@ -876,7 +880,7 @@ def unapprove_request(request_id: int, user: CurrentUser, db: DbSession):
     _legacy(req)
     _need(scope, Perm.SUPERVISE)
     _status(req, "approved")
-    _run(db, lambda: service.remove_payments(db, req))
+    _run(db, lambda: service.remove_payments(db, req, user))
     route.back_to_decision(req)
     req.decided_by, req.decided_at = None, None
     service.event(db, req, user, "unapproved")
@@ -890,7 +894,7 @@ def cancel_request(request_id: int, body: ReasonIn, user: CurrentUser, db: DbSes
     _legacy(req)
     _need(scope, Perm.SUPERVISE)
     _status(req, "pending", "approved", "ordered", "shipped", "delivered")
-    _run(db, lambda: service.remove_payments(db, req))
+    _run(db, lambda: service.remove_payments(db, req, user))
     req.status = "cancelled"
     service.event(db, req, user, "cancelled", body.reason)
     return _save(db, req, scope)
@@ -984,7 +988,7 @@ def set_status(request_id: int, body: StatusIn, user: CurrentUser, db: DbSession
             req.delivered_on = (body.on or req.delivered_on or dt.date.today()) if target == "delivered" else None
             return extra
         if decided:
-            service.remove_payments(db, req)
+            service.remove_payments(db, req, user)
             extra = "; оплаты убраны из календаря"
         req.decided_by = req.decided_at = None
         req.delivered_on = None
@@ -1042,6 +1046,10 @@ def fill_lease(request_id: int, body: LeaseIn, user: CurrentUser, db: DbSession)
 
 def _lease(db: Session, req: AssetRequest, user: User, contract_id: int, body: LeaseIn) -> str:
     try:
+        if body.lease_basis_price is not None and not req.price:
+            contract = db.get(Contract, contract_id)
+            if contract and contract.lease_monthly is not None:
+                req.lease_basis_price = body.lease_basis_price
         return leasing.set_lease(db, req, user, contract_id=contract_id, payment=body.lease_payment,
                                  months=body.lease_months, first_payment=body.pay_date,
                                  bank_account_id=body.bank_account_id, article_id=body.article_id)
@@ -1060,7 +1068,7 @@ def remove_lease(request_id: int, user: CurrentUser, db: DbSession):
 
     def undo():
         try:
-            leasing.unset_lease(db, req)
+            leasing.unset_lease(db, req, user)
         except leasing.LeasingError as exc:
             raise AssetRequestError(str(exc)) from None
 

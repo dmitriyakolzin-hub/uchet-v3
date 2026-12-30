@@ -172,7 +172,9 @@ def detail(request_id: int, user: CurrentUser, db: DbSession):
     def person(user_id):
         u = db.get(User, user_id) if user_id else None
         return (u.full_name or u.login) if u else ""
+    contract = db.get(Contract, req.contract_id) if req.contract_id and req.purchase_kind == "leasing" else None
     return {"stage": req.workflow_stage, "stages": flow.STAGES, "resume_stage": req.resume_stage,
+        "lease_contract": ContractOut.model_validate(contract) if contract else None,
         "lease_request_count": leasing.lease_request_count(db, req),
         "payment_plan": asset_payment_plan.view(db,req),
         "permissions": flow.permissions(scope, req), "funding_source": req.funding_source,
@@ -224,6 +226,8 @@ def finance(request_id: int, body: FinanceIn, user: CurrentUser, db: DbSession):
     data = body.model_dump()
     if "project_id" not in body.model_fields_set:
         data.pop("project_id")
+    if "contract_id" not in body.model_fields_set:
+        data.pop("contract_id")
     _run(db, lambda: flow.finance(db, req, scope, data))
     return _save(db, req, scope)
 

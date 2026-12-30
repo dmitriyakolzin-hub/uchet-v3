@@ -142,6 +142,14 @@ class Contract(OrgScoped, Base):
     # поставщику: отсрочка оплаты накладных, дней, и лимит задолженности (docs/TZ.md, раздел 24, «Детали 14.5»)
     deferral_days: Mapped[int | None] = mapped_column(SmallInteger)
     debt_limit: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    # NULL у прежних договоров, где платёж складывается из платежей заявок.
+    lease_monthly: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    lease_months: Mapped[int | None] = mapped_column(SmallInteger)
+    lease_first_on: Mapped[date | None] = mapped_column(Date)
+    lease_advance: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    lease_advance_on: Mapped[date | None] = mapped_column(Date)
+    lease_buyout: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    lease_buyout_on: Mapped[date | None] = mapped_column(Date)
 
 
 class Unit(Base):

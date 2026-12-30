@@ -25,6 +25,7 @@ from app.models import (
     BudgetVersion,
     Cfo,
     Contract,
+    ContractPayment,
     Counterparty,
     DebtSchedule,
     DebtScheduleLine,
@@ -90,6 +91,9 @@ def validate(db: Session, s: DebtSchedule) -> None:
         contract = db.get(Contract, s.contract_id)
         if contract is None or contract.organization_id != org:
             raise DebtError("Договор не найден в этой организации")
+        if contract.lease_monthly is not None and s.id and db.scalar(select(ContractPayment.id).where(
+                ContractPayment.debt_schedule_id == s.id).limit(1)):
+            raise DebtError("График лизинга по этому договору уже ведётся на вкладке «Имущество → Лизинг»")
         if s.counterparty_id is None:
             s.counterparty_id = contract.counterparty_id
         elif contract.counterparty_id != s.counterparty_id:

@@ -445,6 +445,9 @@ def update_request(request_id: int, body: RequestIn, user: CurrentUser, db: DbSe
     в истории — что изменилось (docs/TZ.md, раздел 26, «Детали 16.3»)."""
     req, branch = _request(db, user, request_id, Perm.DRAFT, Perm.REQUEST)
     data = body.model_dump()
+    if req.lease_part and any(data.get(k) != getattr(req, k) for k in (
+            "amount", "pay_date", "legal_entity_id", "counterparty_id", "contract_id", "direction")):
+        raise HTTPException(422, detail="Измените взнос или выкуп в общих условиях договора лизинга")
     if req.status in ("pending", "approved"):
         get_organization_for(db, user, req.organization_id, Perm.SUPERVISE)
         _not_linked(req)
@@ -475,6 +478,8 @@ def update_request(request_id: int, body: RequestIn, user: CurrentUser, db: DbSe
 @router.delete("/payment-requests/{request_id}", status_code=204)
 def delete_request(request_id: int, user: CurrentUser, db: DbSession) -> None:
     req, _ = _request(db, user, request_id, Perm.DRAFT, Perm.REQUEST)
+    if req.lease_part:
+        raise HTTPException(422, detail="Измените взнос или выкуп в общих условиях договора лизинга")
     _check_author(db, user, req.organization_id)
     _status(req, "draft")
     db.delete(req)
